@@ -1736,7 +1736,7 @@ class BasisWidget:
 
         def job():
             try:
-                rels = fetch_releases()
+                rels = fetch_releases(force=manual)
             except Exception as e:
                 rels = ("err", str(e))
             if isinstance(rels, tuple):
@@ -1757,7 +1757,7 @@ class BasisWidget:
             if manual:
                 messagebox.showinfo(APP_NAME, "当前已是最新版本 v%s。" % APP_VERSION)
             return
-        if self.cfg.get("skip_version") == latest["version"]:
+        if not manual and self.cfg.get("skip_version") == latest["version"]:
             return
         self.releases = rels
         self.upd_idx = 0
@@ -2166,51 +2166,90 @@ def _clean_notes(text, limit=400):
     return (s[:limit] + "…") if len(s) > limit else s
 
 
-def fetch_releases(timeout=8):
+def _fetch_releases_web(timeout=8):
+    """GitHub API 限流(403)时的网页兜底：抓 /releases/latest 重定向拿最新版本号与 exe 链接。"""
+    try:
+        r = requests.get(REPO_URL + "/releases/latest", timeout=timeout,
+                         headers={"User-Agent": "hs300-basis-widget/%s" % APP_VERSION},
+                         allow_redirects=True)
+        r.raise_for_status()
+        if "/releases/tag/" not in r.url:
+            return []
+        tag = r.url.rstrip("/").rsplit("/", 1)[-1]
+        ver = tag.lstrip("vV")
+        if _ver_tuple(ver) == (0, 0, 0):
+            return []
+        exe_url = ""
+        m = re.search(r'href="([^"]*/releases/download/[^"]+\.exe)"', r.text)
+        if m:
+            u = m.group(1)
+            exe_url = u if u.startswith("http") else ("https://github.com" + u)
+        if not exe_url:
+            exe_url = "%s/releases/download/%s/eyupai-hs300-basis-v%s.exe" % (REPO_URL, tag, ver)
+        return [{
+            "version": ver,
+            "name": tag,
+            "notes": "（GitHub API 限流，已通过网页通道获取最新版本）",
+            "url": r.url,
+            "exe": exe_url,
+            "api_exe": "",
+            "size": 0,
+            "digest": "",
+            "date": "",
+        }]
+    except Exception:
+        return []
+
+
+def fetch_releases(timeout=8, force=False):
     """最近 10 个 Release（含更新说明）-> [{version,notes,url,exe,date}]，新到旧。
 
     结果缓存 1 小时，避免每次启动都打 GitHub API（未登录限 60 次/小时）。
+    手动检查更新时传 force=True 跳过缓存；API 403 限流时自动退回网页通道。
     """
     cache_path = os.path.join(CFG_DIR, "releases.json")
-    try:
-        if os.path.exists(cache_path):
-            with open(cache_path, "r", encoding="utf-8") as f:
-                cache = json.load(f)
-            if time.time() - float(cache.get("ts") or 0) < 3600:
-                if cache.get("list"):
-                    return cache["list"]
-    except (OSError, ValueError, TypeError):
-        pass
+    if not force:
+        try:
+            if os.path.exists(cache_path):
+                with open(cache_path, "r", encoding="utf-8") as f:
+                    cache = json.load(f)
+                if time.time() - float(cache.get("ts") or 0) < 3600:
+                    if cache.get("list"):
+                        return cache["list"]
+        except (OSError, ValueError, TypeError):
+            pass
+    out = []
     try:
         r = requests.get(RELEASES_API, timeout=timeout,
                          headers={"User-Agent": "hs300-basis-widget/%s" % APP_VERSION,
                                   "Accept": "application/vnd.github+json"})
         r.raise_for_status()
         data = r.json()
-    except Exception:
-        return []
-    out = []
-    for it in data if isinstance(data, list) else []:
-        if not isinstance(it, dict) or it.get("draft"):
-            continue
-        best = None
-        for a in (it.get("assets") or []):
-            if not str(a.get("name", "")).lower().endswith(".exe"):
+        for it in data if isinstance(data, list) else []:
+            if not isinstance(it, dict) or it.get("draft"):
                 continue
-            if (a.get("size") or 0) > 3 * 1024 * 1024:
-                best = a
-                break
-        out.append({
-            "version": str(it.get("tag_name", "")).strip().lstrip("vV"),
-            "name": it.get("name") or "",
-            "notes": _clean_notes(it.get("body") or ""),
-            "url": it.get("html_url") or REPO_URL + "/releases",
-            "exe": (best or {}).get("browser_download_url") or "",
-            "api_exe": (best or {}).get("url") or "",
-            "size": (best or {}).get("size") or 0,
-            "digest": (best or {}).get("digest") or "",
-            "date": str(it.get("published_at") or "")[:10],
-        })
+            best = None
+            for a in (it.get("assets") or []):
+                if not str(a.get("name", "")).lower().endswith(".exe"):
+                    continue
+                if (a.get("size") or 0) > 3 * 1024 * 1024:
+                    best = a
+                    break
+            out.append({
+                "version": str(it.get("tag_name", "")).strip().lstrip("vV"),
+                "name": it.get("name") or "",
+                "notes": _clean_notes(it.get("body") or ""),
+                "url": it.get("html_url") or REPO_URL + "/releases",
+                "exe": (best or {}).get("browser_download_url") or "",
+                "api_exe": (best or {}).get("url") or "",
+                "size": (best or {}).get("size") or 0,
+                "digest": (best or {}).get("digest") or "",
+                "date": str(it.get("published_at") or "")[:10],
+            })
+    except Exception:
+        out = []
+    if not out:
+        out = _fetch_releases_web(timeout)
     if not out:
         return []
     out.sort(key=lambda x: _ver_tuple(x["version"]), reverse=True)

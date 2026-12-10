@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/logo.png" width="112" alt="logo"></p>
 
-![Version](https://img.shields.io/badge/version-v1.2.1-orange)
+![Version](https://img.shields.io/badge/version-v1.4.0-orange)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue)
 ![Platform](https://img.shields.io/badge/平台-Windows%2010%2F11-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -13,7 +13,7 @@
 
 ![预览](docs/hero.png)
 
-左边是默认的紧凑态（248×124），右边点 ▾ 展开后的详情态。
+左边是默认的紧凑态（156×89，趋势线直接叠在数字背后），右边点 ▾ 展开后的详情态。
 
 ---
 
@@ -25,7 +25,7 @@
 
 这个工具把它单独拿出来，做成一个不挡事的小浮窗：
 
-- 只占 248×124 像素，贴在屏幕角落不碍事；
+- 只占 156×89 像素（默认 100% 缩放），贴在屏幕角落不碍事；
 - 始终置顶，切到任何软件都还在；
 - **Win+D 也不会消失**（这正是很多人做置顶工具时踩的坑）；
 - 想细看时点一下 ▾，完整展开。
@@ -39,7 +39,8 @@
 - **自动换月**：按 CFFEX 当前挂牌的合约动态取数，自动跳过已到期合约，不用每月改代码
 - **持仓量加权**：`Σ(最新价 × 持仓量) / Σ持仓量`，对齐文华「300股指加权」口径（**不是**成交量加权）
 - **状态一眼可见**：绿点=实时，黄点=收盘/非交易时段，红点=取数失败重试中
-- **盘前不会算错**：开盘前现货还停在昨天收盘、期货有的已经切到今天，程序自动退回「昨收口径」（现货昨收 − 加权昨收）并在角标标注 `·昨收`；盘中若某个合约掉队，会显示 `·不同步`\n- **自由缩放**：拖右下角那三道斜线，75% ~ 250% 任意放大缩小，大屏小屏都看得清（缩放比例会记住）
+- **盘前不会算错**：开盘前现货还停在昨天收盘、期货有的已经切到今天，程序自动退回「昨收口径」（现货昨收 − 加权昨收）并在角标标注 `·昨收`；盘中若某个合约掉队，会显示 `·不同步`
+- **自由缩放**：拖右下角那三道斜线，75% ~ 250% 任意放大缩小，大屏小屏都看得清（缩放比例会记住）
 - **能自己更新**：启动后自动查 GitHub Releases，有新版就在窗口下方弹提示，点「立即更新」自动下载、替换、重启；也能在右键菜单里手动检查
 - **无控制台黑窗**：双击 .py 会自动用 `pythonw` 重启自己
 - **单实例**：重复双击不会开出第二个窗口
@@ -48,7 +49,7 @@
 
 ## 下载即用（推荐，不需要装 Python）
 
-到 [Releases](https://github.com/wwwwww1239/hs300-basis-widget/releases) 页面下载 **`eyupai-hs300-basis-v1.2.1.exe`**（约 14 MB，单文件），双击就能用，不用装 Python、不用 pip。
+到 [Releases](https://github.com/wwwwww1239/hs300-basis-widget/releases) 页面下载 **`eyupai-hs300-basis-v1.4.0.exe`**（约 14 MB，单文件），双击就能用，不用装 Python、不用 pip。
 
 > 第一次运行 Windows 可能弹「Windows 已保护你的电脑」→ 点「更多信息」→「仍要运行」。这是没买代码签名证书的正常提示。
 >
@@ -167,7 +168,7 @@ SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAME
 REFRESH_SEC = 3                    # 默认刷新间隔（秒）
 EXTRA_QUARTERS = 3                 # 探测后续季月合约数量
 INTERVAL_CHOICES = (1, 2, 3, 5, 10, 30)
-COMPACT_W, COMPACT_H = 248, 124    # 紧凑态尺寸
+COMPACT_W, COMPACT_H = 156, 89     # 紧凑态尺寸
 EXPANDED_W = 306                   # 展开态宽度
 ```
 
@@ -180,9 +181,32 @@ pip install pyinstaller
 pyinstaller -F -w -n eyupai-hs300-basis --icon 鳄鱼派.ico --add-data "鳄鱼派.ico;." 鳄鱼派_沪深300基差.py
 ```
 
-生成的 `dist\eyupai-hs300-basis.exe` 可以直接发给别人双击运行（图标就是仓库里的 `鳄鱼派.ico`，源图是那只鳄鱼摆件）。发布到 Releases 时把文件名带上版本号即可，例如 `eyupai-hs300-basis-v1.2.1.exe`。
+生成的 `dist\eyupai-hs300-basis.exe` 可以直接发给别人双击运行（图标就是仓库里的 `鳄鱼派.ico`，源图是那只鳄鱼摆件）。发布到 Releases 时把文件名带上版本号即可，例如 `eyupai-hs300-basis-v1.3.1.exe`。
 
 ## 更新日志
+
+### v1.4.0 (2026-12-10)
+
+> 本版本由 Gemini 参与协作改进与代码重构。
+
+- **三层窗口合体为单窗口单 Canvas**：移除原本拆分的 `win_sp` 走势线层与 `win_tx` 文字层及跨层 Z 序同步/鼠标穿透逻辑，彻底解决多窗口分层缝隙导致的**右键菜单被卡片压住**、拖动微错位等问题；走势线半透明改为 `_blend_col` 与底色混色实现，继续支持菜单调节走势线不透明度
+- **修复自动更新重启撞锁**：旧版旁路安装启动新版 exe 时未释放单实例互斥锁 `Local\HS300BasisWidget_mutex`，导致新版启动即退出；现改为启动新版前主动释放互斥锁、新版带 `--updated` 退让重试，并自动刷新「开机自启动」快捷方式到新版 exe
+- **交割日后已到期合约精确剔除**：按中金所第三个周五规则识别已交割合约（仅在当前日期已过第三个周五且合约行情日期落后于现货时剔除，兼容节假日顺延），防止交割后同月内旧合约继续参与加权
+- **走势线独立线程 + 并发拉取**：将 1 分钟 K 线走势图拆入独立低频线程 `SparkFeed` 并改用线程池并发拉取，不再阻塞 3 秒实时基差刷新；同时用上一交易日末根 1 分钟 K 线预填开盘占位，避免 09:30 前几分钟整段丢点
+- **界面细节打磨**：收紧展开态高度（`266 + 20*n` → `248 + 20*n`）消除底部多余黑边；调整 `SPARK_TOP`（`22 → 24`）避免左上角极值贴近标题；收盘后统一规整显示为 `15:00·收盘`（午休显示 `11:30·午休`）并提亮字色
+
+### v1.3.1 (2026-12-10)
+
+- **修复走势线假振幅（+180 / +40 那种离谱值）**：加权时如果某个合约缺了那一分钟的 K 线，旧写法会把它整只从分母里剔掉，剩下那个合约的权重瞬间变成 100%，基差就跳到那个合约自己的水平上。实测 1 分钟数据里 IF2701 缺了 09:51~09:59 共 9 根，权重塌缩时算出的值分别是 +174.95（只剩 IF2706）、+38.75（只剩 IF2701），正好对上截图上的 +181.5 和 +40。现在缺根的合约按上一次有效值补，并保留在分母里，单合约不会再独占权重
+- **修复早盘「未开盘」那个数和走势线对不上**：早盘那一刻期货侧的「昨收」还停在更早一天，现货已经走到了前一天收盘，两边差了一整天，于是副行显示 53.8、走势线却是 77.1。现在昨收口径强制两边取同一个交易日，副行和走势线末点一致（实测同一时刻都是 +77.13）
+- **纵轴取窗口内真实最高最低**：取消「以开盘基差为 0 上下各分一半」的老做法，改为窗口内最高贴顶、最低贴底，上下留 6% 余量（`SCALE_SLACK_PAD`），成交量波动过小时仍有 `SCALE_MIN_SPAN = 1.0` 兜底，不再把噪声放大成锯齿
+
+### v1.3.0 (2026-12-08)
+
+- **修 4K / 高分屏字号重叠**（[issue #1](https://github.com/wwwwww1239/hs300-basis-widget/issues/1)，感谢 @zitanjian）：以前字号用「点」写，Tk 会再乘一次系统 DPI/72，同时本程序自己也有缩放系数，结果文字被放大了两次而卡片只放大一次，150% 缩放下大数字压百分比、底行压右下角。现在字号一律改成**像素**形式，文字和卡片同比例，各档缩放比例、各档系统缩放下都不再重叠
+- **紧凑态底部加了当日基差走势线**：20 像素高的迷你曲线，把当天每一次冲高回落画出来，红正绿负的点数旁边就能看到走向；收盘后曲线保留，方便复盘当天什么时候冲高。数据走新浪 5 分钟 K 线，口径和主数字完全一致（同一根 K 线内按持仓量加权）
+- **09:00~09:30 显示「未开盘」**：以前集合竞价这段时间期货已经切到今日、现货还停在昨收，两边相减正负乱跳（09:15~09:30 尤其明显）。现在这个时间段直接显示「未开盘」，昨收口径的基差放在副行，不再出现跳动的假数字
+- 卡片高度从 124 增加到 148，给走势线腾位置
 
 ### v1.2.1 (2026-11-04)
 
@@ -253,7 +277,7 @@ pip install -r requirements.txt
 
 A tiny always-on-top desktop widget for the **CSI 300 basis**: the spot index minus the open-interest-weighted IF futures price. It stays visible after **Win+D** (Show Desktop) because the window carries the `WS_EX_TOOLWINDOW` extended style — the same trick AHK scripts use (`winset, ExStyle, ^0x80`), implemented natively with `ctypes` (no AutoHotkey needed).
 
-- Compact mode (248×124 px) shows only the basis number, its percentage and the premium direction.
+- Compact mode (156×89 px) shows the basis number with the intraday basis sparkline drawn behind it.
 - Click `▾` (or double-click) to expand: spot OHLC, weighted futures price, and every listed IF contract with price / change / open interest / weight.
 - Auto contract rollover, right-click menu (refresh interval, always-on-top, autostart, quit), position & state persistence, single instance, no console window.
 

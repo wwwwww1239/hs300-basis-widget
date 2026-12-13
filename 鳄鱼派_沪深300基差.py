@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-鳄鱼派 · 沪深300 基差悬浮窗  v1.4.0
+鳄鱼派 · 沪深300 基差悬浮窗  v1.5.0
 ================================================================
 基差 = 沪深300 现货指数 − IF 全挂牌合约「持仓量加权」价
      （与文华财经 "300股指加权" 口径一致，自动换月、自动跳过已到期合约）
@@ -40,7 +40,11 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
-from tkinter import messagebox
+from tkinter import messagebox, simpledialog
+try:
+    import winsound
+except Exception:
+    winsound = None
 
 import requests
 
@@ -52,13 +56,23 @@ DEC_CHOICES = (1, 2)          # 小数点位数：1 位省空间（默认），2
 ALPHA_CHOICES = (1.0, 0.9, 0.8, 0.7, 0.55, 0.4)   # 窗口不透明度（100% = 实心黑）
 DEFAULT_ALPHA = 1.0
 SPARK_ALPHA_CHOICES = (1.0, 0.75, 0.55, 0.4, 0.25)   # 走势线不透明度（与底色混色实现）
-DEFAULT_SPARK_ALPHA = 0.55  # 走势线默认半透明：叠在数字后面不会抢戏
+DEFAULT_SPARK_ALPHA = 1.0   # 走势线默认不透明度（100% 实色清晰）
+DEFAULT_SCALE = 1.725       # 默认缩放比例
 # =============================================
 
 APP_NAME = "鳄鱼派 沪深300基差"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 APP_TITLE = "%s v%s" % (APP_NAME, APP_VERSION)
-HEAD_TITLE = "鳄鱼派 · 沪深300基差"   # 窗体内左上角标题
+HEAD_TITLE = "鳄鱼派 · 沪深300基差"   # 默认标题（切换品种时随品种变化）
+PRODUCTS = {
+    "IF": {"name": "沪深300", "short": "300",  "spot": "sh000300", "title": "鳄鱼派 · 沪深300基差",  "compact_title": "沪深300基差"},
+    "IH": {"name": "上证50",  "short": "50",   "spot": "sh000016", "title": "鳄鱼派 · 上证50基差",   "compact_title": "上证50基差"},
+    "IM": {"name": "中证1000", "short": "1000", "spot": "sh000852", "title": "鳄鱼派 · 中证1000基差", "compact_title": "中证1000基差"},
+}
+PRODUCT_ORDER = ("IF", "IH", "IM")
+DEFAULT_PRODUCT = "IF"
+DEFAULT_ENABLED_PRODUCTS = ("IF", "IM")   # 默认开启 沪深300 + 中证1000（右键可随时勾选上证50）
+TOGGLE_COOLDOWN = 0.45   # 两次双击展开/收起之间的防抖间隔（秒），防误连点反复变大变小
 REPO = "wwwwww1239/hs300-basis-widget"
 REPO_URL = "https://github.com/" + REPO
 UPDATE_API = "https://api.github.com/repos/%s/releases/latest" % REPO
@@ -74,23 +88,84 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
 }
 
-# ---------- 配色（深色） ----------
-COL = {
-    "bg":    "#0f131b",
-    "bg2":   "#151b26",
-    "line":  "#242c3b",
-    "fg":    "#e9edf5",
-    "sub":   "#8b94a8",
-    "dim":   "#5a6377",
-    "up":    "#ff5c5c",   # 红 = 基差为正（现货升水）/ 上涨
-    "down":  "#2fd07a",   # 绿 = 基差为负（期货升水）/ 下跌
-    "warn":  "#f0b429",
-    "err":   "#ff5c5c",
-    "ok":    "#2fd07a",
+# ---------- 多套配色主题（深色终端 / 浅色极简 / 纯黑高对比） ----------
+THEMES = {
+    "dark": {
+        "label":     "深色终端",
+        "bg":        "#0f131b",
+        "bg2":       "#151b26",
+        "hdr":       "#141a26",
+        "hdr_line":  "#1f2736",
+        "line":      "#252e3f",
+        "fg":        "#edf1f7",
+        "sub":       "#949eb3",
+        "dim":       "#606a80",
+        "up":        "#ff5c5c",   # 红 = 基差为正（现货升水）/ 上涨
+        "down":      "#2fd07a",   # 绿 = 基差为负（期货升水）/ 下跌
+        "hi_txt":    "#ff9d9d",
+        "lo_txt":    "#5ff0ac",
+        "warn":      "#f0b429",
+        "err":       "#ff5c5c",
+        "ok":        "#2fd07a",
+        "spark":     "#4b8ff0",
+        "bar":       "#2b4c7e",
+        "btn_bg":    "#232c3d",
+        "btn_close": "#c93b44",
+        "grip":      "#5a6782",
+    },
+    "light": {
+        "label":     "浅色极简",
+        "bg":        "#f7f9fc",
+        "bg2":       "#eef2f8",
+        "hdr":       "#ebf0f7",
+        "hdr_line":  "#dce3ee",
+        "line":      "#cfd8e6",
+        "fg":        "#18212f",
+        "sub":       "#4f5d73",
+        "dim":       "#7d8ba1",
+        "up":        "#d9363e",
+        "down":      "#139c57",
+        "hi_txt":    "#d9363e",
+        "lo_txt":    "#139c57",
+        "warn":      "#d48806",
+        "err":       "#d9363e",
+        "ok":        "#139c57",
+        "spark":     "#2b6fe8",
+        "bar":       "#bfd4f7",
+        "btn_bg":    "#dce4f0",
+        "btn_close": "#e04850",
+        "grip":      "#94a3b8",
+    },
+    "oled": {
+        "label":     "纯黑高对比",
+        "bg":        "#05070b",
+        "bg2":       "#0d1118",
+        "hdr":       "#0c1018",
+        "hdr_line":  "#1b2230",
+        "line":      "#242d3d",
+        "fg":        "#ffffff",
+        "sub":       "#a3aec2",
+        "dim":       "#636e84",
+        "up":        "#ff5252",
+        "down":      "#2ee683",
+        "hi_txt":    "#ff9999",
+        "lo_txt":    "#62f5ae",
+        "warn":      "#ffc53d",
+        "err":       "#ff5252",
+        "ok":        "#2ee683",
+        "spark":     "#5aa0ff",
+        "bar":       "#1f3b68",
+        "btn_bg":    "#1e2636",
+        "btn_close": "#d9363e",
+        "grip":      "#687694",
+    },
 }
+THEME_ORDER = ("dark", "light", "oled")
+DEFAULT_THEME = "dark"
+COL = THEMES[DEFAULT_THEME]
 TRANSPARENT_KEY = "#010203"
-SPARK_COL = "#4b8ff0"      # 迷你走势线的颜色（中性蓝，不和红绿涨跌抢）
-SPARK_FILL = "#1e3f6b"     # 走势线下方面积的填充色（半透明由这一层的 -alpha 决定）
+SPARK_COL = COL["spark"]
+SPARK_FILL = "#1e3f6b"
 
 FN = "Microsoft YaHei UI"
 FNUM = "Segoe UI"
@@ -137,16 +212,17 @@ def _is_expired_if(c, now_date, spot_day):
     return bool(exp and now_date > exp and c.get("date", "") < spot_day)
 
 
-def gen_if_codes():
+def gen_fut_codes(prefix="IF"):
     """当月 + 下月 + 后续几个季月(3/6/9/12)，多探一档做容错。"""
+    p = (prefix or DEFAULT_PRODUCT).upper()
     today = datetime.date.today()
-    codes = [today.strftime("IF%y%m")]
+    codes = [p + today.strftime("%y%m")]
 
     if today.month == 12:
         nm = today.replace(year=today.year + 1, month=1, day=1)
     else:
         nm = today.replace(month=today.month + 1, day=1)
-    codes.append(nm.strftime("IF%y%m"))
+    codes.append(p + nm.strftime("%y%m"))
 
     qm_list = (3, 6, 9, 12)
     y, m = nm.year, nm.month
@@ -157,7 +233,7 @@ def gen_if_codes():
             m = 1
             y += 1
         if m in qm_list:
-            codes.append("IF%02d%02d" % (y % 100, m))
+            codes.append("%s%02d%02d" % (p, y % 100, m))
             found += 1
 
     seen, uniq = set(), []
@@ -168,15 +244,20 @@ def gen_if_codes():
     return uniq
 
 
-_CODE_CACHE = {"day": None, "codes": []}
+def gen_if_codes():
+    return gen_fut_codes("IF")
 
 
-def get_codes():
+_CODE_CACHE = {}
+
+
+def get_codes(prefix="IF"):
+    p = (prefix or DEFAULT_PRODUCT).upper()
     today = datetime.date.today()
-    if _CODE_CACHE["day"] != today:
-        _CODE_CACHE["day"] = today
-        _CODE_CACHE["codes"] = gen_if_codes()
-    return _CODE_CACHE["codes"]
+    hit = _CODE_CACHE.get(p)
+    if not hit or hit[0] != today:
+        _CODE_CACHE[p] = (today, gen_fut_codes(p))
+    return _CODE_CACHE[p][1]
 
 
 def fetch_sina(sess, symbols):
@@ -204,16 +285,17 @@ def parse_spot(f):
     try:
         price = float(f[3])
         op = float(f[1])
+        preclose = float(f[2])
         if price <= 0:
             # 09:25-09:30 集合竞价刚结束：只剩「今开」，最新价还是 0。
             # 这时候今开就是唯一的真实价格，拿它顶上，别整张卡掉成「获取失败」。
             price = op
-        if price <= 0:
+        if price <= 0 and preclose <= 0:
             return None
         return {
             "price": price,
             "open": op,
-            "preclose": float(f[2]),
+            "preclose": preclose,
             "high": float(f[4]),
             "low": float(f[5]),
             "amount": float(f[9]),
@@ -244,17 +326,17 @@ def parse_if(code, f):
         oi = float(f[6])
         oi_y = float(f[15]) if len(f) > 15 and f[15] else 0.0
         op = float(f[0])
-        # 09:25-09:30 集合竞价刚结束：期货可以只有「今开」，还没成交价。
-        # 这时用今开顶上，总比整张卡掉成「获取失败」好。
-        if price <= 0 and op > 0:
-            price = op
-        # 盘前合约还没成交：持仓/成交量都是 0，但昨持仓还在，不能直接丢掉
-        if price <= 0 or (oi <= 0 and volume <= 0 and oi_y <= 0):
-            return None
         pre_settle = float(f[14]) if len(f) > 14 and f[14] else 0.0
         pre_close = float(f[13]) if len(f) > 13 and f[13] else 0.0
         if pre_close <= 0:
             pre_close = pre_settle
+        # 09:29-09:30 集合竞价刚结束：期货可以只有「今开」，还没成交价。
+        # 这时用今开顶上，总比整张卡掉成「获取失败」好。
+        if price <= 0 and op > 0:
+            price = op
+        # 盘前合约已切到今日但尚未出价时，price/oi/volume 可能都是 0，只要昨收和昨持仓还在就不能丢
+        if (price <= 0 and pre_close <= 0) or (oi <= 0 and volume <= 0 and oi_y <= 0):
+            return None
         return {
             "code": code,
             "price": price,
@@ -273,22 +355,23 @@ def parse_if(code, f):
         return None
 
 
-def build_snapshot(sess):
+def build_snapshot(sess, product=DEFAULT_PRODUCT):
     """抓一次行情，算出基差。返回 dict；取不到数据时抛异常。
 
     相位 phase：
-      pre   —— 盘前 / 非交易日。现货常常还挂在昨天 15:00 的收盘，
-               而 IF 合约已经切到今天（09:00 就换了日期），
-               此时「今天的期货 − 昨天的现货」全是错的，
-               所以统一退回「昨收口径」：现货昨收 − Σ(昨收×昨持仓)/Σ昨持仓
-      live  —— 盘中且 90 秒内有新数据
+      pre   —— 盘前 / 非交易日，统一退回「昨收口径」：上交易日现货收盘 − 加权收盘
+      live  —— 盘中且 90 秒内有新数据（含 09:29 期货竞价出价后窗口）
       stale —— 盘中但数据旧了（收盘后 / 断网）
     """
-    codes = get_codes()
-    syms = ["sh000300"] + ["CFF_RE_%s" % c.upper() for c in codes]
+    prod = (product or DEFAULT_PRODUCT).upper()
+    if prod not in PRODUCTS:
+        prod = DEFAULT_PRODUCT
+    spot_sym = PRODUCTS[prod]["spot"]
+    codes = get_codes(prod)
+    syms = [spot_sym] + ["CFF_RE_%s" % c.upper() for c in codes]
     raw = fetch_sina(sess, syms)
 
-    spot = parse_spot(raw.get("sh000300"))
+    spot = parse_spot(raw.get(spot_sym))
     if spot is None:
         raise RuntimeError("现货行情为空")
 
@@ -298,7 +381,7 @@ def build_snapshot(sess):
         if info:
             cands.append(info)
     if not cands:
-        raise RuntimeError("未取到 IF 合约行情")
+        raise RuntimeError("未取到 %s 合约行情" % prod)
 
     now = datetime.datetime.now()
     today = now.strftime("%Y-%m-%d")
@@ -310,50 +393,53 @@ def build_snapshot(sess):
     except Exception:
         data_dt = now
 
-    # 现货日期是不是「今天」，决定这一刻到底算不算盘中
-    same_day = spot_day >= today
-    phase = "live" if (same_day and (now - data_dt).total_seconds() <= 90) else (
+    # 现货日期是不是「今天」且已有有效价格，决定这一刻到底算不算盘中
+    same_day = spot_day >= today and spot["price"] > 0
+    # 09:29-09:30 为股指期货集合竞价撮合完成后的窗口：现货时间可能停在 09:25，
+    # 只要两边都已切到今日且出价，直接算 live，避免被误判为 stale/收盘。
+    in_auction_ready = (
+        now.weekday() < 5
+        and datetime.time(9, 29) <= now.time() < datetime.time(9, 30)
+    )
+    phase = "live" if (same_day and (in_auction_ready or (now - data_dt).total_seconds() <= 90)) else (
         "stale" if same_day else "pre")
 
-    # 09:30 之前一律按盘前：这段期货已经切到今天、现货还没开盘，
-    # 「今天期货 − 昨天现货」会一段时间为正一段为负，正是 09:15-09:30 乱跳的原因
+    # 09:29 之前一律按盘前：中金所 IF 期货集合竞价在 09:29 才出开盘价、日期才切到今天，
+    # 之前现货已切日/期货仍停昨天，必须统一按昨收口径，避免正负乱跳或跨日相减。
     if _pre_open(now):
         phase = "pre"
 
-    # 盘中：以现货的日期为准（不再用期货的 max，免得合约日期参差时权重被砍）
+    # 盘中：以现货的日期为准（只算已切到今日且已有有效价格的合约）
     live = cands
     if same_day:
-        live = [c for c in cands if c["date"] == spot_day]
-        if not live:                       # 期货全停在昨天 -> 按盘前处理
+        live = [c for c in cands if c["date"] == spot_day and c["price"] > 0]
+        if not live:                       # 期货全停在昨天或尚未出价 -> 按盘前处理
             phase = "pre"
 
     drop_n = 0
     if phase == "pre":
-        # 盘前最难的一件事：让「现货」和「各合约」指向**同一天**。
-        #   · 现货已经切到今天 → spot.preclose 就是昨天收盘
-        #   · 现货还停在前一天 → spot.price 才是那一天的收盘
-        #     （此时 preclose 是前两天的收盘，拿它去减期货今早的昨收，
-        #       会凭空少掉一整天的涨跌 —— 今早「未开盘」时副行显示 +53.8、
-        #       而走势线标 +77.1，两个数对不上就是这么来的。）
-        # 合约侧同理：合约日期比现货新（09:00 就换月了）时，合约的
-        # pre_close / oi_y 正好对到现货那一天；两边日期相同（周末、非交易日）
-        # 就得用 price / oi，否则反而又早了一天。
+        # 盘前 / 非交易日：目标是「上一个完整交易日收盘」，现货与各合约各自按自身日期
+        # 与 today 独立对齐，彻底消除「现货先切日、期货仍停昨天」或「两边同时切日」导致的跨日错配：
+        #   · 日期 >= today（已切到今天）：上交易日收盘在 preclose / (pre_close, oi_y)
+        #   · 日期 <  today（停在上交易日）：上交易日收盘就是 price / (price, oi)
         spot_px = spot["preclose"] if spot_day >= today else spot["price"]
+        valid_cands = [c for c in cands if not _is_expired_if(c, now.date(), spot_day)]
+        old_days = [c["date"] for c in valid_cands if c["date"] < today]
+        prev_day = spot_day if spot_day < today else (max(old_days) if old_days else "")
+
         ref = []
-        for c in cands:
-            if _is_expired_if(c, now.date(), spot_day):
-                continue
-            if c["date"] > spot_day:
+        for c in valid_cands:
+            if c["date"] >= today:
                 px, oi = c["pre_close"], (c["oi_y"] or c["oi"])
-            elif c["date"] == spot_day:
+            elif not prev_day or c["date"] == prev_day:
                 px, oi = c["price"], (c["oi"] or c["oi_y"])
-            else:                      # 合约比现货还旧：那天它已经到期，不算
+            else:                      # 合约比上交易日还旧：那天它已停盘/到期，不算
                 continue
             if px > 0 and oi > 0:
                 ref.append((oi, c, px))
         if not ref:                    # 日期全乱时退回老口径，至少给个数字
             ref = [((c["oi_y"] or c["oi"]), c, c["pre_close"])
-                   for c in cands if c["pre_close"] > 0]
+                   for c in valid_cands if c["pre_close"] > 0 and (c["oi_y"] or c["oi"]) > 0]
         if not ref:
             raise RuntimeError("合约昨收为空")
         tot_oi = sum(w for w, _, _ in ref)
@@ -369,7 +455,7 @@ def build_snapshot(sess):
         # 盘中：某个合约停更（日期没跟上）时**不能**把它从权重里剔掉再重新归一。
         # 剔掉之后剩下的远月权重会突然占满（远月比近月低一百多点），基差瞬间
         # 窜到 +181.5 / +40 —— 主人昨天看到的假振幅就是这个。停更的那个按
-        # 昨收计入，权重保持原样，数字就不会跳。
+        # 上交易日收盘计入（已切日取 pre_close/oi_y，未切日取 price/oi），权重保持原样。
         live_cands = [c for c in cands if not _is_expired_if(c, now.date(), spot_day)]
         drop_n = len(live_cands) - len(live)
         fresh = set(id(c) for c in live)
@@ -378,8 +464,10 @@ def build_snapshot(sess):
             if id(c) in fresh:
                 # 持仓为 0 的瞬间（集合竞价刚结束）退回昨持仓，别让权重塌掉
                 ref.append(((c["oi"] or c["oi_y"]), c, c["price"]))
-            else:
+            elif c["date"] >= spot_day:
                 ref.append(((c["oi_y"] or c["oi"]), c, c["pre_close"]))
+            else:
+                ref.append(((c["oi"] or c["oi_y"]), c, c["price"]))
         ref = [r for r in ref if r[0] > 0 and r[2] > 0]
         if not ref:
             # 极端兜底：所有合约都没价格/持仓，宁可退回昨收口径也不要整张卡报错
@@ -414,9 +502,30 @@ def build_snapshot(sess):
     basis = spot_px - wp
     basis_pct = basis / spot_px * 100.0 if spot_px else 0.0
 
+    # 昨收基差 & 今日开盘基差（用于展开态显示「较昨收变化 / 开盘基差」）
+    if phase == "pre":
+        basis_pre = basis
+        basis_chg = 0.0
+        basis_open = None
+    else:
+        basis_pre = (spot["preclose"] - wp_pre) if (spot["preclose"] > 0 and wp_pre > 0) else None
+        basis_chg = (basis - basis_pre) if basis_pre is not None else None
+        open_num = open_den = 0.0
+        for w, c, px in ref:
+            op_px = c["open"] if c["open"] > 0 else px
+            op_w = c["oi_y"] or w
+            if op_px > 0 and op_w > 0:
+                open_num += op_px * op_w
+                open_den += op_w
+        if spot["open"] > 0 and open_den > 0:
+            basis_open = spot["open"] - (open_num / open_den)
+        else:
+            basis_open = None
+
     # 盘中：现货与各合约时间戳的最大偏差（秒），>120 秒基本就是有一侧没跟上
+    # 09:29-09:30 竞价窗口内现货可能停在 09:25、期货在 09:29，属于正常时差不计为不同步
     skew = 0
-    if phase != "pre":
+    if phase != "pre" and now.time() >= datetime.time(9, 30):
         def _sec(t):
             try:
                 return int(t[0:2]) * 3600 + int(t[3:5]) * 60 + int(t[6:8])
@@ -434,6 +543,7 @@ def build_snapshot(sess):
         spot["price"] = spot_px
 
     return {
+        "product": prod,
         "spot": spot,
         "rows": rows,
         "wp": wp,
@@ -442,6 +552,9 @@ def build_snapshot(sess):
         "wp_chg_pct": (wp - wp_pre) / wp_pre * 100.0 if wp_pre else 0.0,
         "basis": basis,
         "basis_pct": basis_pct,
+        "basis_pre": basis_pre,
+        "basis_chg": basis_chg,
+        "basis_open": basis_open,
         "tot_oi": tot_oi,
         "data_dt": data_dt,
         "phase": phase,
@@ -458,15 +571,10 @@ def _get_text(sess, url):
     return r.text
 
 
-def fetch_spot_1m(sess, n=480):
-    """沪深300 现货 1 分钟 K：{ 'YYYY-MM-DD HH:MM:SS': 收盘 }
-
-    为什么用 1 分钟而不是 5 分钟：5 分钟一根，一天只有 48 个点，
-    曲线粗、形状还每刷新一次跟着重排；1 分钟一天 240 个点，
-    才画得出行情软件那种分时线的形状。
-    """
+def fetch_spot_1m(sess, spot_sym="sh000300", n=480):
+    """现货指数 1 分钟 K：{ 'YYYY-MM-DD HH:MM:SS': 收盘 }"""
     url = ("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
-           "?symbol=sh000300&scale=1&ma=no&datalen=" + str(n))
+           "?symbol=%s&scale=1&ma=no&datalen=%s" % (spot_sym, str(n)))
     try:
         arr = json.loads(_get_text(sess, url))
     except Exception:
@@ -532,117 +640,116 @@ def _sess_min_f(now):
     return None
 
 
-_SPARK_CACHE = {"key": None, "ts": 0.0, "pts": []}
+_SPARK_CACHE = {}
 
 
-def fetch_basis_series(sess, force=False):
+def fetch_basis_series(sess, product=DEFAULT_PRODUCT, force=False):
     """最近一个交易日的 1 分钟基差曲线：[(HH:MM, 基差), ...]
 
     口径和主数字完全一致：现货收盘 − Σ(合约收盘×该根持仓)/Σ持仓。
-    1 分钟 K 每天 240 根（09:30~11:30、13:00~15:00），现货和期货的
-    时间戳能一一对上，直接 join 就行。
-    结果缓存 SPARK_SEC 秒，失败时退回上一次的曲线。
+    支持多品种（IF / IH / IM），按品种独立缓存 SPARK_SEC 秒。
     """
+    prod = (product or DEFAULT_PRODUCT).upper()
+    if prod not in PRODUCTS:
+        prod = DEFAULT_PRODUCT
+    spot_sym = PRODUCTS[prod]["spot"]
     now = datetime.datetime.now()
-    key = now.strftime("%Y-%m-%d")
-    if not force and _SPARK_CACHE["key"] == key \
-            and time.time() - _SPARK_CACHE["ts"] < SPARK_SEC:
-        return _SPARK_CACHE["pts"]
+    key = (now.strftime("%Y-%m-%d"), prod)
+    cached = _SPARK_CACHE.get(prod)
+    if not force and cached and cached["key"] == key \
+            and time.time() - cached["ts"] < SPARK_SEC:
+        return cached["pts"]
 
-    codes = get_codes()
+    codes = get_codes(prod)
     def _fetch_one(fn, *args):
         with requests.Session() as s:
             return fn(s, *args)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, 1 + len(codes))) as pool:
-        f_spot = pool.submit(_fetch_one, fetch_spot_1m, 480)
+        f_spot = pool.submit(_fetch_one, fetch_spot_1m, spot_sym, 480)
         f_futs = [pool.submit(_fetch_one, fetch_fut_1m, c) for c in codes]
         spot = f_spot.result()
         futs = [f.result() for f in f_futs]
         futs = [d for d in futs if d]
 
-    if not spot:
-        return _SPARK_CACHE["pts"] if _SPARK_CACHE["key"] == key else []
-    if not futs:
-        return _SPARK_CACHE["pts"] if _SPARK_CACHE["key"] == key else []
+    fallback_pts = cached["pts"] if (cached and cached["key"] == key) else []
+    if not spot or not futs:
+        return fallback_pts
 
-    day = max(t[:10] for t in spot)
-    times = sorted(t for t in spot if t[:10] == day)
-    if not times:
-        return _SPARK_CACHE["pts"] if _SPARK_CACHE["key"] == key else []
+    spot_days = set(t[:10] for t in spot)
+    fut_days = set()
+    for d in futs:
+        fut_days.update(t[:10] for t in d)
+    common_days = spot_days & fut_days
+    if not common_days:
+        return fallback_pts
 
-    # 权重口径必须和大数字完全一致：每分钟用「这一分钟的持仓」加权。
-    #
-    # 唯一的改动是缺数据时**不剔除、不重新归一**：
-    # 旧写法 `if not hit: continue` 会让缺根的那一分钟把该合约从分母里摘掉，
-    # 剩下全是比近月低一百几十点的远月，基差瞬间窜到 +181.5 / +40 ——
-    # 主人两次截图里的假振幅都是这么来的，1 分钟 K 里确实会漏根
-    # （实测 12-10 有 9 根缺 IF2701，12-09 缺 IF2699 附近的 13:59）。
-    # 现在缺根就沿用该合约最近的「价格 + 持仓」占位，分母几乎不变，
-    # 曲线只会平滑过渡，不会整段跳变。收盘那一根四个合约都在，
-    # 最后一个点因此和卡片上的大数字严格相等（走势线末点＝大数字）。
-    # 只把「当天真有 K 线」的合约算进权重。IF2709 这种新挂牌合约新浪
-    # 常常只返回 3 个字段（连日期都没有），它一整天都不该参与加权。
-    active = [d for d in futs if any(t[:10] == day for t in d)]
-
-    last = {}
-    for i, d in enumerate(active):
-        prev_keys = [k for k in d if k[:10] < day and d[k][0] > 0 and d[k][1] > 0]
-        if prev_keys:
-            last[i] = d[max(prev_keys)]
     pts = []
-    prev = None
-    for t in times:
-        sv = spot[t]
-        if sv <= 0:
+    for day in sorted(common_days, reverse=True):
+        times = sorted(t for t in spot if t[:10] == day)
+        if not times:
             continue
-        num = den = 0.0
-        miss = 0
+        active = [d for d in futs if any(t[:10] == day for t in d)]
+        if not active:
+            continue
+
+        last = {}
         for i, d in enumerate(active):
-            hit = d.get(t)
-            if hit and hit[0] > 0 and hit[1] > 0:
-                last[i] = hit
-            else:
-                hit = last.get(i)
-            if not hit:
-                miss += 1         # 这个合约当天还没出现过有效价（开盘那一刻）
+            prev_keys = [k for k in d if k[:10] < day and d[k][0] > 0 and d[k][1] > 0]
+            if prev_keys:
+                last[i] = d[max(prev_keys)]
+        day_pts = []
+        prev = None
+        for t in times:
+            sv = spot[t]
+            if sv <= 0:
                 continue
-            px, oi = hit
-            num += px * oi
-            den += oi
-        if den <= 0:
-            continue
-        if miss:
-            # 少任何一个合约，分母就不对了：剩下的全是比近月低一百几十点的
-            # 远月，基差会瞬间窜到 +180 / +40（主人看到的假振幅就是这么来的）。
-            # 这一分钟宁可空着，也不给一个错的点。
-            continue
-        v = sv - num / den
-        if prev is not None and abs(v - prev) > SPARK_MAX_STEP:
-            # 基差一分钟跳 15 点在这个品种上不可能是真行情，是某一路数据抖了。
-            # 钉住上一个点，别让一个毛刺把整条曲线压成一条直线。
-            v = prev
-        pts.append((t[11:16], v))
-        prev = v
+            num = den = 0.0
+            miss = 0
+            for i, d in enumerate(active):
+                hit = d.get(t)
+                if hit and hit[0] > 0 and hit[1] > 0:
+                    last[i] = hit
+                else:
+                    hit = last.get(i)
+                if not hit:
+                    miss += 1
+                    continue
+                px, oi = hit
+                num += px * oi
+                den += oi
+            if den <= 0 or miss:
+                continue
+            v = sv - num / den
+            max_step = max(SPARK_MAX_STEP, sv * 0.005)
+            if prev is not None and abs(v - prev) > max_step:
+                v = prev
+            day_pts.append((t[11:16], v))
+            prev = v
+        if day_pts:
+            pts = day_pts
+            break
 
     if pts:
-        _SPARK_CACHE.update({"key": key, "ts": time.time(), "pts": pts})
-    return pts
+        _SPARK_CACHE[prod] = {"key": key, "ts": time.time(), "pts": pts}
+        return pts
+    return fallback_pts
 
 
 def _pre_open(now):
-    """真正「未开盘」的时段：周末 / 交易日 09:25 之前。
+    """真正「未开盘」的时段：周末 / 交易日 09:29 之前。
 
-    口径按主人的要求收窄了：
-      · 09:15 之前   —— 还没开始集合竞价，两边数据都不属于今天
-      · 09:15-09:25 —— 集合竞价撮合中，没有成交价，强行相减只会乱跳
-      · 09:25 之后   —— 竞价已出结果，现货有了今开、期货也有了最新价，
-                        就该正常出数字，不能再顶着「未开盘」不动
-    这段一律走「昨收口径」（昨收 − Σ(昨收×昨持仓)/Σ持仓），并且界面写「未开盘」。
+    对齐 A 股现货与中金所 IF 股指期货的真实集合竞价时间：
+      · 09:15 之前   ：还没开始集合竞价，两边数据都不属于今天
+      · 09:15-09:25 ：A 股集合竞价撮合中，09:25 现货出今开
+      · 09:25-09:29 ：中金所 IF 股指期货集合竞价（09:25-09:28 申报、09:28-09:29 撮合），
+                      期间期货尚未出今日开盘价且日期停在昨天
+      · 09:29 之后   ：两边竞价开盘价均已公布，立刻切出今日竞价基差大数字
+    09:29 之前一律走「昨收口径」（上交易日现货收盘 − 加权收盘），界面显示「未开盘」。
     """
     if now.weekday() >= 5:
         return True
-    return now.time() < datetime.time(9, 25)
+    return now.time() < datetime.time(9, 29)
 
 
 def _in_trading_hours(now):
@@ -656,10 +763,11 @@ def _in_trading_hours(now):
 class Feed(threading.Thread):
     """后台抓行情线程，结果丢进 queue。"""
 
-    def __init__(self, q, get_interval):
+    def __init__(self, q, get_interval, get_product=lambda: DEFAULT_PRODUCT):
         super().__init__(daemon=True)
         self.q = q
         self.get_interval = get_interval
+        self.get_product = get_product
         self._stop = threading.Event()
         self._wake = threading.Event()
 
@@ -674,10 +782,11 @@ class Feed(threading.Thread):
         sess = requests.Session()
         while not self._stop.is_set():
             t0 = time.time()
+            prod = self.get_product()
             try:
-                self.q.put(("data", build_snapshot(sess)))
+                self.q.put(("data", (prod, build_snapshot(sess, prod))))
             except Exception as e:
-                self.q.put(("error", "%s: %s" % (type(e).__name__, e)))
+                self.q.put(("error", (prod, "%s: %s" % (type(e).__name__, e))))
             wait = max(0.4, float(self.get_interval()) - (time.time() - t0))
             self._wake.wait(wait)
             self._wake.clear()
@@ -686,9 +795,10 @@ class Feed(threading.Thread):
 class SparkFeed(threading.Thread):
     """低频走势线线程：并发拉取 1 分钟 K 线，避免阻塞主行情 3s 刷新。"""
 
-    def __init__(self, q):
+    def __init__(self, q, get_product=lambda: DEFAULT_PRODUCT):
         super().__init__(daemon=True)
         self.q = q
+        self.get_product = get_product
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._force = False
@@ -707,8 +817,9 @@ class SparkFeed(threading.Thread):
         while not self._stop.is_set():
             force = self._force
             self._force = False
+            prod = self.get_product()
             try:
-                self.q.put(("spark", fetch_basis_series(sess, force=force)))
+                self.q.put(("spark", (prod, fetch_basis_series(sess, prod, force=force))))
             except Exception:
                 pass
             self._wake.wait(SPARK_SEC)
@@ -845,6 +956,34 @@ def get_hwnd(root):
         return 0
 
 
+def _is_win11():
+    try:
+        return sys.getwindowsversion().build >= 22000
+    except Exception:
+        return False
+
+
+def apply_dwm_round(hwnd, border_hex=None):
+    """Win11 原生 DWM 抗锯齿圆角（+ 可选边框色）；Win10 自动跳过。"""
+    if not hwnd or not _is_win11():
+        return False
+    try:
+        dwm = ctypes.windll.dwmapi
+        pref = ctypes.c_int(2)          # DWMWCP_ROUND
+        dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33,
+                                  ctypes.byref(pref), ctypes.sizeof(pref))
+        if border_hex and len(border_hex) == 7 and border_hex.startswith("#"):
+            r = int(border_hex[1:3], 16)
+            g = int(border_hex[3:5], 16)
+            b = int(border_hex[5:7], 16)
+            colorref = ctypes.c_uint32(r | (g << 8) | (b << 16))
+            dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 34,
+                                      ctypes.byref(colorref), ctypes.sizeof(colorref))
+        return True
+    except Exception:
+        return False
+
+
 def apply_tool_window(hwnd):
     """WS_EX_TOOLWINDOW：不出现在任务栏 / Alt+Tab，且 Win+D(显示桌面) 不会被最小化。"""
     if not hwnd:
@@ -874,11 +1013,36 @@ class BasisWidget:
         self.interval = int(self.cfg.get("interval", REFRESH_SEC) or REFRESH_SEC)
         self.expanded = bool(self.cfg.get("expanded", False))
         self.topmost = bool(self.cfg.get("topmost", True))
+        raw_enabled = self.cfg.get("enabled_products")
+        if isinstance(raw_enabled, list):
+            en = [str(p).upper() for p in raw_enabled if str(p).upper() in PRODUCTS]
+            # 按标准顺序去重
+            self.enabled_products = [p for p in PRODUCT_ORDER if p in en] or list(DEFAULT_ENABLED_PRODUCTS)
+        else:
+            self.enabled_products = list(DEFAULT_ENABLED_PRODUCTS)
+        prod = str(self.cfg.get("product", DEFAULT_PRODUCT) or DEFAULT_PRODUCT).upper()
+        if prod not in PRODUCTS:
+            prod = self.enabled_products[0]
+        elif prod not in self.enabled_products:
+            prod = self.enabled_products[0]
+        self.product = prod
+        self._last_toggle_ts = 0.0
+        self._prod_btns = []        # 顶栏快捷品种切换按钮 [(x1,y1,x2,y2,pk,bg_id,txt_id,active), ...]
+        th = str(self.cfg.get("theme", DEFAULT_THEME) or DEFAULT_THEME).lower()
+        self.theme = th if th in THEMES else DEFAULT_THEME
+        self.C = THEMES[self.theme]
+        raw_alerts = self.cfg.get("alerts")
+        self.alerts = dict(raw_alerts) if isinstance(raw_alerts, dict) else {}
+        self._alert_state = None    # None / "hi" / "lo"
+        self._alert_flash = 0
+        self._alert_flash_on = False
+        self._alert_job = None
+
         self.alive = True
         self.snap = None
-        self.spark = []             # 当日基差 5 分钟曲线 [(HH:MM, 值), ...]
-        # 纵轴的当前量程（向上多少 / 向下多少），由 _tick_scale 每分钟慢慢挪过去。
-        # None = 还没量过，第一次 _render_spark 会直接吸到目标值。
+        self.spark = []             # 当日基差 1 分钟曲线 [(HH:MM, 值), ...]
+        self._spark_pts_px = []     # 走势线在内容坐标系里的点 [(x, y, hhmm, val), ...]
+        # 纵轴的当前量程（向上多少 / 向下多少），由 _scale_tick 每分钟慢慢挪过去。
         self.scale_up = None
         self.scale_dn = None
         self.scale_target = (None, None)
@@ -900,7 +1064,13 @@ class BasisWidget:
         except (TypeError, ValueError):
             self.spark_alpha = DEFAULT_SPARK_ALPHA
         self._fnt_cache = {}
-        self._btn_items = {}        # 顶部两个按钮的 canvas item（悬停高亮用）
+        self._btn_items = {}        # 顶部两个按钮 (bg_id, txt_id)
+        self._grip_items = []       # 右下角缩放抓手，仅悬停/缩放时显现
+        self._hover_grip = False
+        self._hover_spark = None
+        self._title_item = None
+        self._title_default = (PRODUCTS[self.product]["title"], self.C["sub"])
+        self._card_item = None
         self.W, self.H = COMPACT_W, COMPACT_H
         self.drag = None
         self.resize = None
@@ -920,27 +1090,25 @@ class BasisWidget:
         self._upd_status = ""       # 进度条下方的状态行
 
         try:
-            self.S = min(2.5, max(0.75, float(self.cfg.get("scale", 1.0) or 1.0)))
+            self.S = min(2.5, max(0.75, float(self.cfg.get("scale", DEFAULT_SCALE) or DEFAULT_SCALE)))
         except (TypeError, ValueError):
-            self.S = 1.0
-        if "scale" not in self.cfg:
-            # 首次运行：按系统 DPI 放大，125% 屏上默认 1.25 倍，避免字太小
-            try:
-                self.S = min(2.0, max(1.0, round(root.winfo_fpixels("1i") / 96.0, 2)))
-            except Exception:
-                self.S = 1.0
+            self.S = DEFAULT_SCALE
+        self._use_dwm = _is_win11()
         root.overrideredirect(True)
-        root.configure(bg=TRANSPARENT_KEY)
-        try:
-            root.attributes("-transparentcolor", TRANSPARENT_KEY)
-        except Exception:
-            root.configure(bg=COL["bg"])
+        if self._use_dwm:
+            root.configure(bg=self.C["bg"])
+        else:
+            root.configure(bg=TRANSPARENT_KEY)
+            try:
+                root.attributes("-transparentcolor", TRANSPARENT_KEY)
+            except Exception:
+                root.configure(bg=self.C["bg"])
         root.attributes("-topmost", bool(self.topmost))
 
         # ---- 单窗口单 Canvas ----
-        # 卡片底色、走势线、文字全部画在同一个 Canvas 上，彻底避免多窗口分层导致的
-        # Z 序缝隙、拖动错位以及右键菜单被遮挡问题。走势线透明度由混色模拟。
-        self.cv = tk.Canvas(root, bg=TRANSPARENT_KEY, highlightthickness=0, bd=0,
+        # Win11 使用原生 DWM 抗锯齿圆角；Win10 沿用 transparentcolor 圆角方案。
+        cv_bg = self.C["bg"] if self._use_dwm else TRANSPARENT_KEY
+        self.cv = tk.Canvas(root, bg=cv_bg, highlightthickness=0, bd=0,
                             width=COMPACT_W, height=COMPACT_H)
         self.cv.place(x=0, y=0, relwidth=1, relheight=1)
 
@@ -949,8 +1117,9 @@ class BasisWidget:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         x = self.cfg.get("x")
         y = self.cfg.get("y")
-        if not isinstance(x, int) or not isinstance(y, int) or x < -50 or y < -50 \
-                or x > sw - 40 or y > sh - 40:
+        # 允许窗口保存在屏幕外（含多屏/副屏），仅当配置缺失或极端异常值时重置
+        if not isinstance(x, int) or not isinstance(y, int) \
+                or abs(x) > 30000 or abs(y) > 30000:
             x, y = sw - COMPACT_W - 60, 90
         self.pos = [x, y]
         self._last_size = None            # 上一次实际尺寸，用来判断展开时该往哪边长
@@ -961,15 +1130,18 @@ class BasisWidget:
         self.cv.bind("<Double-Button-1>", self._on_double)
         self.cv.bind("<Button-3>", self._on_menu)
         self.cv.bind("<Motion>", self._on_hover)
+        self.cv.bind("<Leave>", self._on_leave)
 
         self.q = queue.Queue()
-        self.feed = Feed(self.q, lambda: self.interval)
-        self.spark_feed = SparkFeed(self.q)
+        self.feed = Feed(self.q, lambda: self.interval, lambda: self.product)
+        self.spark_feed = SparkFeed(self.q, lambda: self.product)
         self.feed.start()
         self.spark_feed.start()
 
         self.hwnd = get_hwnd(root)
         apply_tool_window(self.hwnd)
+        if self._use_dwm:
+            apply_dwm_round(self.hwnd, self.C["line"])
 
         self._apply_geometry()
         self.render()
@@ -988,12 +1160,12 @@ class BasisWidget:
     def _size(self):
         n = max(1, len(self.snap["rows"]) if self.snap else 3)
         if self.expanded:
-            return EXPANDED_W, 248 + 20 * n
+            return EXPANDED_W, 268 + 20 * n
         return COMPACT_W, COMPACT_H
 
     def _apply_geometry(self, anchor=True):
-        """anchor=True：贴边时保持「靠边的那条边」不动，朝屏幕内部长，
-        这样点开详情不会把整个面板挤到旁边，收起后也会回到原位。"""
+        """anchor=True：仅当窗口原本完全在主屏幕内且展开会顶出右/下边时向内贴边展开；
+        若窗口已在屏幕外（含副屏或手动拖出屏幕边缘），展开/收起一律保持原坐标不动。"""
         w, h = self._size()
         w = int(round(w * self.S))
         h = int(round(h * self.S))
@@ -1001,19 +1173,12 @@ class BasisWidget:
         pad = EDGE_PAD
         pw, ph = self._last_size if self._last_size else (w, h)
         x, y = self.pos[0], self.pos[1]
-        if anchor:
+        inside_primary = (0 <= x and 0 <= y and x + pw <= sw and y + ph <= sh)
+        if anchor and inside_primary:
             if x + w > sw - pad:                 # 右边放不下 -> 右边缘对齐，向左长
                 x = max(pad, min(x + (pw - w), sw - w - pad))
             if y + h > sh - pad:                 # 下边放不下 -> 下边缘对齐，向上长
                 y = max(pad, min(y + (ph - h), sh - h - pad))
-        if x + w > sw - pad:                     # 屏幕都装不下，只能贴左/上
-            x = pad
-        if y + h > sh - pad:
-            y = pad
-        if x < -10:
-            x = -10
-        if y < -10:
-            y = -10
         self._last_size = (w, h)
         self.root.geometry("%dx%d+%d+%d" % (w, h, x, y))
         try:
@@ -1058,75 +1223,347 @@ class BasisWidget:
                x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
                x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
         cv = kw.pop("cv", None) or self.cv
+        return cv.create_polygon(pts, smooth=True, splinesteps=24, **kw)
+
+    def _top_round_rect(self, x1, y1, x2, y2, r, **kw):
+        """仅顶部双圆角的矩形（用于标题栏微质感底色）。"""
+        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+               x2, y2, x2, y2, x1, y2, x1, y2,
+               x1, y1 + r, x1, y1]
+        cv = kw.pop("cv", None) or self.cv
         return cv.create_polygon(pts, smooth=True, splinesteps=20, **kw)
 
     def _btn(self, x, y, glyph, tag, size=9, fam=None):
-        t = self.cv.create_text(x, y, text=glyph, fill=COL["dim"],
+        C = self.C
+        bg = self._round_rect(x - 7, y - 7, x + 7, y + 7, 3.5,
+                              fill="", outline="", tags=(tag + "_bg", "nodrag"))
+        t = self.cv.create_text(x, y, text=glyph, fill=C["dim"],
                                 font=self._font(size, "bold", fam), tags=(tag, "nodrag"))
-        self._btn_items[tag] = t
+        self._btn_items[tag] = (bg, t)
 
-    def _on_hover(self, e):
-        """鼠标划过按钮时点亮它。"""
-        hit = self._hit(e.x, e.y)
-        want = {"close": "btn_close", "toggle": "btn_toggle"}.get(hit)
-        for tag, item in self._btn_items.items():
+    def _set_grip_visible(self, on):
+        st = "normal" if on else "hidden"
+        for item in self._grip_items:
             try:
-                self.cv.itemconfigure(item,
-                                      fill=COL["fg"] if tag == want else COL["dim"])
+                self.cv.itemconfigure(item, state=st)
             except Exception:
                 pass
+
+    def _clear_spark_hover(self):
+        if self._hover_spark is not None:
+            self._hover_spark = None
+            try:
+                self.cv.delete("spark_hover")
+            except Exception:
+                pass
+            if self._title_item is not None:
+                txt, col = self._title_default
+                try:
+                    self.cv.itemconfigure(self._title_item, text=txt, fill=col)
+                except Exception:
+                    pass
+
+    def _draw_spark_hover(self, cx):
+        """在走势线上绘制悬停准星，并将顶栏临时切为该分钟的基差读数。"""
+        pts = self._spark_pts_px
+        if not pts:
+            self._clear_spark_hover()
+            return
+        best = min(pts, key=lambda p: abs(p[0] - cx))
+        if self._hover_spark == best:
+            return
+        self._hover_spark = best
+        px, py, hhmm, val = best
+        C = self.C
+        S = self.S
         try:
-            self.cv.configure(cursor="hand2" if hit else "")
+            self.cv.delete("spark_hover")
+            guide_col = _blend_col(C["sub"], C["bg"], 0.45)
+            self.cv.create_line(px * S, SPARK_TOP * S, px * S, (COMPACT_H - 15) * S,
+                                fill=guide_col, width=1, dash=(2, 2), tags=("spark_hover",))
+            r = 2.8 * S
+            dot_col = C["up"] if val > 0 else (C["down"] if val < 0 else C["fg"])
+            self.cv.create_oval(px * S - r, py * S - r, px * S + r, py * S + r,
+                                fill=dot_col, outline=C["bg"], width=max(1, int(round(S))),
+                                tags=("spark_hover",))
+            if self._title_item is not None:
+                self.cv.itemconfigure(
+                    self._title_item,
+                    text="%s · %s" % (hhmm, self._fmt_basis(val)),
+                    fill=dot_col,
+                )
         except Exception:
             pass
+
+    def _on_leave(self, e=None):
+        C = self.C
+        for tag, (bg, t) in self._btn_items.items():
+            try:
+                self.cv.itemconfigure(bg, fill="")
+                self.cv.itemconfigure(t, fill=C["dim"])
+            except Exception:
+                pass
+        for _, _, _, _, pk, bg_id, txt_id, active in self._prod_btns:
+            try:
+                if active:
+                    self.cv.itemconfigure(bg_id, fill=_blend_col(C["spark"], C["hdr"], 0.28))
+                    self.cv.itemconfigure(txt_id, fill=C["fg"])
+                else:
+                    self.cv.itemconfigure(bg_id, fill=_blend_col(C["btn_bg"], C["hdr"], 0.6))
+                    self.cv.itemconfigure(txt_id, fill=C["sub"])
+            except Exception:
+                pass
+        if self._hover_grip and self.resize is None:
+            self._hover_grip = False
+            self._set_grip_visible(False)
+        self._clear_spark_hover()
+        try:
+            self.cv.configure(cursor="")
+        except Exception:
+            pass
+
+    def _on_hover(self, e):
+        """悬停交互：顶部按钮/品种胶囊高亮、右下角缩放抓手淡显、走势线悬停读数。"""
+        C = self.C
+        hit = self._hit(e.x, e.y)
+        want = {"close": "btn_close", "toggle": "btn_toggle"}.get(hit)
+        for tag, (bg, t) in self._btn_items.items():
+            try:
+                if tag == want:
+                    if tag == "btn_close":
+                        self.cv.itemconfigure(bg, fill=C["btn_close"])
+                        self.cv.itemconfigure(t, fill="#ffffff")
+                    else:
+                        self.cv.itemconfigure(bg, fill=C["btn_bg"])
+                        self.cv.itemconfigure(t, fill=C["fg"])
+                else:
+                    self.cv.itemconfigure(bg, fill="")
+                    self.cv.itemconfigure(t, fill=C["dim"])
+            except Exception:
+                pass
+
+        want_prod = hit[5:] if (hit and hit.startswith("prod:")) else None
+        for _, _, _, _, pk, bg_id, txt_id, active in self._prod_btns:
+            try:
+                if pk == want_prod:
+                    self.cv.itemconfigure(bg_id, fill=_blend_col(C["spark"], C["hdr"], 0.45))
+                    self.cv.itemconfigure(txt_id, fill="#ffffff" if self.theme != "light" else C["fg"])
+                elif active:
+                    self.cv.itemconfigure(bg_id, fill=_blend_col(C["spark"], C["hdr"], 0.28))
+                    self.cv.itemconfigure(txt_id, fill=C["fg"])
+                else:
+                    self.cv.itemconfigure(bg_id, fill=_blend_col(C["btn_bg"], C["hdr"], 0.6))
+                    self.cv.itemconfigure(txt_id, fill=C["sub"])
+            except Exception:
+                pass
+
+        # 缩放抓手：仅鼠标移近右下角（或正在缩放）时显现，平时绝不压字
+        want_grip = (hit == "grip") or (self.resize is not None)
+        if want_grip != self._hover_grip:
+            self._hover_grip = want_grip
+            self._set_grip_visible(want_grip)
+
+        # 走势线悬停读数
+        cx, cy = e.x / float(self.S), e.y / float(self.S)
+        if not hit and self.drag is None and self.resize is None \
+                and SPARK_TOP <= cy <= COMPACT_H - 14 and self._spark_pts_px:
+            self._draw_spark_hover(cx)
+        else:
+            self._clear_spark_hover()
+
+        try:
+            if hit == "grip":
+                self.cv.configure(cursor="size_nw_se")
+            elif hit:
+                self.cv.configure(cursor="hand2")
+            else:
+                self.cv.configure(cursor="")
+        except Exception:
+            pass
+
+    # ---------------- 预警检测与边框提示 ----------------
+    def _prod_alert(self, prod=None):
+        p = prod or self.product
+        d = self.alerts.get(p)
+        if not isinstance(d, dict):
+            return {"hi": None, "lo": None, "sound": True}
+        return {
+            "hi": d.get("hi"),
+            "lo": d.get("lo"),
+            "sound": bool(d.get("sound", True)),
+        }
+
+    def _border_col(self):
+        C = self.C
+        if self._alert_flash > 0:
+            return C["warn"] if self._alert_flash_on else C["line"]
+        if self._alert_state is not None:
+            return C["warn"]
+        return C["line"]
+
+    def _alert_pulse_tick(self):
+        self._alert_job = None
+        if not self.alive:
+            return
+        if self._alert_flash <= 0:
+            self._alert_flash_on = False
+            self._apply_border_color()
+            return
+        self._alert_flash -= 1
+        self._alert_flash_on = not self._alert_flash_on
+        self._apply_border_color()
+        self._alert_job = self.root.after(420, self._alert_pulse_tick)
+
+    def _apply_border_color(self):
+        bcol = self._border_col()
+        if self._use_dwm:
+            apply_dwm_round(self.hwnd, bcol)
+        if self._card_item is not None:
+            try:
+                self.cv.itemconfigure(self._card_item, outline=bcol)
+            except Exception:
+                pass
+
+    def _check_alert(self, snap):
+        if not snap or snap.get("phase") == "pre":
+            return
+        cfg = self._prod_alert()
+        hi, lo = cfg["hi"], cfg["lo"]
+        if hi is None and lo is None:
+            if self._alert_state is not None:
+                self._alert_state = None
+                self._apply_border_color()
+            return
+        b = float(snap["basis"])
+        new_st = None
+        if hi is not None and b >= float(hi):
+            new_st = "hi"
+        elif lo is not None and b <= float(lo):
+            new_st = "lo"
+        prev_st = self._alert_state
+        self._alert_state = new_st
+        if new_st is not None and new_st != prev_st:
+            self._alert_flash = 8
+            self._alert_flash_on = True
+            if cfg.get("sound", True) and winsound is not None:
+                try:
+                    winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                except Exception:
+                    pass
+            if self._alert_job is None:
+                self._alert_job = self.root.after(420, self._alert_pulse_tick)
+        self._apply_border_color()
 
     # ---------------- 绘制 ----------------
     def render(self):
         cv = self.cv
+        C = self.C
         cv.delete("all")
         self._btn_items = {}
+        self._grip_items = []
+        self._hover_spark = None
         W, H = self._size()
         self.W, self.H = W, H
         s = self.snap
         status = self._status()
+        bcol = self._border_col()
 
-        # 卡片底色画在最底层
-        self._round_rect(0.5, 0.5, W - 0.5, H - 0.5, 12, cv=cv,
-                         fill=COL["bg"], outline=COL["line"], width=1)
+        # 卡片底色 + 顶栏微质感底带
+        if self._use_dwm:
+            self._card_item = cv.create_rectangle(
+                0, 0, W, H, fill=C["bg"], outline=bcol, width=1)
+            cv.create_rectangle(1, 1, W - 1, 22, fill=C["hdr"], outline="")
+            apply_dwm_round(self.hwnd, bcol)
+        else:
+            self._card_item = self._round_rect(
+                0.5, 0.5, W - 0.5, H - 0.5, 9, cv=cv,
+                fill=C["bg"], outline=bcol, width=1)
+            self._top_round_rect(1.5, 1.5, W - 1.5, 22, 8, cv=cv,
+                                 fill=C["hdr"], outline="")
+        cv.create_line(1.5, 22, W - 1.5, 22, fill=C["hdr_line"], width=1)
 
         # 走势线垫在文字下面（在单层 Canvas 上靠绘制顺序控制前后，透明度由混色模拟）
         self._render_spark(W, H)
 
-        # --- 头部（窄卡片用短标题，展开后位置够宽再显示全名） ---
-        dot_col = {"live": COL["ok"], "stale": COL["warn"], "pre": COL["sub"],
-                   "error": COL["err"], "init": COL["dim"]}.get(status, COL["dim"])
-        cv.create_oval(6, 12, 12, 18, fill=dot_col, outline="")
-        # 标题：窄卡也显示全名「鳄鱼派 · 沪深300基差」，放不下就自动缩字号，
-        # 不再退回「鳄鱼派」三个字（之前正是因为退回短标题才看着像被截断）。
-        htxt = HEAD_TITLE
+        # --- 头部 ---
+        self._prod_btns = []
+        dot_col = {"live": C["ok"], "stale": C["warn"], "pre": C["sub"],
+                   "error": C["err"], "init": C["dim"]}.get(status, C["dim"])
+        if self._alert_state is not None:
+            dot_col = C["warn"]
+        cv.create_oval(6, 9, 12, 15, fill=dot_col, outline="")
+
+        # 外置品种快捷切换按钮（仅当启用的品种数 >= 2 时显示；设置「只看某品种」时自动隐藏）
+        # · 紧凑态：在 ▾ 左侧只放「其它可切品种」的小胶囊（如在 300 时放 [50] [1000]），一键直达
+        # · 展开态：空间充足，把所有启用品种（含当前高亮）并排列出
+        en_prods = [p for p in self.enabled_products if p in PRODUCTS]
+        if len(en_prods) >= 2:
+            pill_list = en_prods if W >= 200 else [p for p in en_prods if p != self.product]
+        else:
+            pill_list = []
+
+        right_x = W - 36      # ▾ 按钮左沿留白
+        pill_size = 6.2 if W < 200 else 6.8
+        pill_bg_norm = _blend_col(C["btn_bg"], C["hdr"], 0.6)
+        pill_bg_act = _blend_col(C["spark"], C["hdr"], 0.28)
+        pill_bd = _blend_col(C["line"], C["hdr"], 0.65)
+        for pk in reversed(pill_list):
+            lbl = PRODUCTS[pk]["short"]
+            lw = self._measure(lbl, pill_size, "bold", FNUM)
+            pw_ = max(14, lw + 6)
+            x2 = right_x
+            x1 = x2 - pw_
+            active = (pk == self.product)
+            bg_id = self._round_rect(
+                x1, 5.5, x2, 18.5, 3,
+                fill=pill_bg_act if active else pill_bg_norm,
+                outline=C["spark"] if active else pill_bd, width=0.6,
+                tags=("prod_" + pk, "nodrag"),
+            )
+            txt_id = cv.create_text(
+                (x1 + x2) / 2.0, 12, text=lbl,
+                fill=C["fg"] if active else C["sub"],
+                font=self._font(pill_size, "bold", FNUM),
+                tags=("prod_" + pk, "nodrag"),
+            )
+            self._prod_btns.append((x1, 4.5, x2, 19.5, pk, bg_id, txt_id, active))
+            right_x = x1 - 3
+
+        # 标题：窄卡有快捷按钮时用简洁版「沪深300基差 / 中证1000基差 / 上证50基差」，否则用全称
+        if W < 200 and pill_list:
+            htxt = PRODUCTS[self.product]["compact_title"]
+        else:
+            htxt = PRODUCTS[self.product]["title"]
         hsize = 7.5 if W < 200 else 8.5
-        havail = (W - 36) - 15 - 2          # 右边 ▾ 在 W-27，再留一点喘气
-        hsize = self._fit(htxt, hsize, "bold", FN, havail, floor=6)
-        cv.create_text(15, 15, text=htxt, anchor="w", fill=COL["sub"],
-                       font=self._font(hsize, "bold"))
-        self._btn(W - 9, 14, "×", "btn_close", 11)
-        self._btn(W - 27, 14, "▴" if self.expanded else "▾", "btn_toggle", 9)
+        havail = max(24, right_x - 15 - 2)
+        hsize = self._fit(htxt, hsize, "bold", FN, havail, floor=5.5)
+        self._title_default = (htxt, C["sub"])
+        self._title_item = cv.create_text(
+            15, 12, text=htxt, anchor="w", fill=C["sub"],
+            font=self._font(hsize, "bold"))
+        self._btn(W - 10, 12, "×", "btn_close", 10.5)
+        self._btn(W - 27, 12, "▴" if self.expanded else "▾", "btn_toggle", 9)
 
         # --- 基差大数字 ---
-        pre_open = _pre_open(datetime.datetime.now())
+        now_dt = datetime.datetime.now()
+        pre_open = _pre_open(now_dt) or (
+            status == "pre" and now_dt.weekday() < 5 and now_dt.time() < datetime.time(9, 30)
+        )
         if s:
             basis = s["basis"]
-            col = COL["up"] if basis > 0 else (COL["down"] if basis < 0 else COL["fg"])
+            col = C["up"] if basis > 0 else (C["down"] if basis < 0 else C["fg"])
             if status == "error":
-                col = COL["dim"]
+                col = C["dim"]
             txt = self._fmt_basis(basis)
             sub = self._fmt_pct(s["basis_pct"])
             sub_col = col
             foot = "%.2f → %.2f" % (s["spot"]["price"], s["wp"])
-            tcol = COL["dim"] if status == "pre" else COL["sub"]
+            tcol = C["dim"] if status == "pre" else C["sub"]
             tail = s["data_dt"].strftime("%H:%M")
             if status == "pre":
                 tail += "·昨收"
+            elif status == "live" and now_dt.weekday() < 5 and now_dt.time() < datetime.time(9, 30):
+                tail = now_dt.strftime("%H:%M") + "·竞价"
             elif status == "stale":
                 if not _in_trading_hours(s["data_dt"]):
                     dt_t = s["data_dt"].time()
@@ -1134,6 +1571,8 @@ class BasisWidget:
                         tail = "15:00·收盘"
                     elif datetime.time(11, 30) < dt_t < datetime.time(13, 0):
                         tail = "11:30·午休"
+                    elif dt_t < datetime.time(9, 30):
+                        tail += "·竞价"
                     else:
                         tail += "·收盘"
                 else:
@@ -1141,42 +1580,33 @@ class BasisWidget:
             elif s.get("skew", 0) > 120 or s.get("drop_n", 0) > 0:
                 tail += "·不同步"
             if pre_open:
-                # 09:30 之前不算基差：期货已切到今日、现货还是昨收，
-                # 两边相减正负乱跳，直接显示「未开盘」，昨收口径放在副行。
                 txt = "未开盘"
-                col = COL["sub"]
+                col = C["sub"]
                 sub = "昨收 " + self._fmt_basis(basis)
-                sub_col = COL["dim"]
+                sub_col = C["dim"]
                 foot = ""
                 tail = self._fmt_pct(s["basis_pct"])
-                tcol = COL["dim"]
+                tcol = C["dim"]
         else:
-            col, txt = COL["dim"], "--.--"
+            col, txt = C["dim"], "--.--"
             if pre_open:
                 sub = "未开盘"
             else:
                 sub = "获取失败，重试中…" if self.err else "正在获取行情…"
-            foot, tail, sub_col, tcol = "", "", COL["dim"], COL["dim"]
+            foot, tail, sub_col, tcol = "", "", C["dim"], C["dim"]
 
-        # 大数字：卡片宽度固定，数字变长就自动缩字号（不再撑宽卡片）
-        # 「未开盘」是状态词不是数字：用正文字体、字号压到标签一档，
-        # 不然三个汉字会比 +71.8 还抢眼，把整张卡顶满。
         is_word = (txt == "未开盘")
         big_fam = FN if is_word else FNUM
         big_size = 13 if is_word else 29
         big_size = self._fit(txt, big_size, "bold", big_fam, W - 2 * NUM_PAD, floor=9)
         cv.create_text(W / 2.0, 50, text=txt, fill=col, anchor="center",
                        font=self._font(big_size, "bold", big_fam))
-        # 底部一行：左段（百分比 / 昨收）· 右段（时间）· 中间够宽才塞「现货→加权」
-        # 两段先按各自基准字号量宽，合起来放不下就按同一比例一起缩，
-        # 这样任何极端数字都不会让左右两段压在一起（之前只缩左段，右段仍会顶上去）。
-        # 左下角要压一个「最低基差」，底部这行百分比得给它让出左边那一格，
-        # 否则两个数字会叠在一起（72 贴最底，百分比往右移）。
+
         _b, _hi, _lo = self._spark_extremes()
         if _lo is not None:
             _ltxt = self._fmt_basis(_lo)
             _lsz = self._fit(_ltxt, 5.5, "bold", FNUM, 44, floor=4.0)
-            self._foot_inset = self._measure(_ltxt, _lsz, "bold", FNUM) + 5
+            self._foot_inset = self._measure(_ltxt, _lsz, "bold", FNUM) + 7
         else:
             self._foot_inset = 0
         lx, rx = 6 + getattr(self, "_foot_inset", 0), W - 6
@@ -1186,8 +1616,6 @@ class BasisWidget:
             sw = self._measure(sub, sub_size, "bold", FN) if sub else 0
             tw = self._measure(tail, tail_size, "normal", FNUM)
             if sw + tw > span and sw + tw > 0:
-                # 0.92 是安全余量：_measure 量的是字宽，Canvas bbox 还会再胖一点，
-                # 卡到刚好等于 span 时两边仍会擦到，所以留 8% 空。
                 k = span * 0.92 / float(sw + tw)
                 sub_size = max(5.5, sub_size * k)
                 tail_size = max(5.5, tail_size * k)
@@ -1211,13 +1639,14 @@ class BasisWidget:
         if self.expanded:
             self._render_detail(W)
 
-        # 右下角缩放抓手（三道斜线，拖它就能整体放大/缩小）
-        # 原来从 (W-9,H-9) 起画 6px 长，斜线末端顶到 y≈83，正好啃掉 y=84
-        # 那行「15:35·收盘」的字尾。缩到 3px、整体再往角里收 4px。
+        # 右下角缩放抓手：平时隐藏不挡字，仅鼠标移近右下角或拖拽缩放时才显现
+        grip_st = "normal" if (self._hover_grip or self.resize is not None) else "hidden"
         for k in range(3):
-            x2, y2 = W - 5 - k * 3, H - 5 - k * 3
-            cv.create_line(x2 - 3, y2, x2, y2 - 3,
-                           fill="#43506b", width=1, capstyle="round")
+            x2, y2 = W - 4 - k * 3, H - 4 - k * 3
+            gid = cv.create_line(x2 - 3, y2, x2, y2 - 3,
+                                 fill=C["grip"], width=1, capstyle="round",
+                                 state=grip_st)
+            self._grip_items.append(gid)
 
         if self.S != 1.0:
             cv.scale("all", 0, 0, self.S, self.S)
@@ -1308,36 +1737,26 @@ class BasisWidget:
         return base, max(vals), min(vals)
 
     def _render_spark(self, W, H, live_only=False):
-        """当日基差分时线：按行情软件的规矩画，垫在大数字后面。
-
-        旧版是「把当天所有点按序号均分横轴」，所以每刷新一次、点数一变，
-        整条曲线的形状就跟着重排，看起来像乱变。现在改成：
-
-          · 横轴只显示最近 1 小时（60 分钟滚动窗口），09:30 从最左开始长，
-            活动点走到窗口右侧剩 6 分钟的位置（≈90%）后整条线开始左移，
-            14:54 窗口右沿顶到 15:00 收盘就停住，最后 6 分钟活动点走到右边缘
-          · 纵轴以「开盘那一刻的基差」为 0，画的是当日基差相对开盘的涨落
-          · 左右顶到卡片边缘，底边贴着底部文字行的下沿
-          · 不填面积、不画 0 轴，只留一条线；最高 / 最低基差贴左右角
-        """
+        """当日基差分时线：60 分钟滚动窗口 + 悬停读数点集 + 角落极值微胶囊。"""
         cv = self.cv
-        spark_col = _blend_col(SPARK_COL, COL["bg"], self.spark_alpha)
-        x1, x2 = 0, W
+        C = self.C
+        self._spark_pts_px = []
+        spark_col = _blend_col(C["spark"], C["bg"], self.spark_alpha)
+        x1, x2 = 1, W - 1
         y1 = SPARK_TOP
-        y2 = COMPACT_H - 15        # 贴住底部文字行的下沿，不留悬空的黑边
+        y2 = COMPACT_H - 15
         if x2 - x1 < 16 or y2 - y1 < 8:
             return
         pts = list(self.spark or [])
         if len(pts) < 2:
             cv.create_line(x1, (y1 + y2) / 2.0, x2, (y1 + y2) / 2.0,
-                           fill=COL["line"], width=1, dash=(2, 4))
+                           fill=C["line"], width=1, dash=(2, 4))
             return
 
         base = float(pts[0][1])
 
-        # --- 滚动窗口：左沿 L，右沿 L+SPARK_WINDOW ---
         tv = _sess_min_f(datetime.datetime.now())
-        if tv is None:                     # 盘外 / 盘前：窗口钉在最后一根上
+        if tv is None:
             tv = _sess_min(pts[-1][0])
         if tv is None:
             tv = 0.0
@@ -1348,15 +1767,15 @@ class BasisWidget:
         def px(i):
             return x1 + (x2 - x1) * (i - L) / float(SPARK_WINDOW)
 
-        xs, ys = [], []
+        xs, ys, hhmms = [], [], []
         for hhmm, v in pts:
             i = _sess_min(hhmm)
             if i is None or i < L - 1e-6:
                 continue
             xs.append(px(i))
             ys.append(float(v) - base)
+            hhmms.append(hhmm)
 
-        # 活动点：当前时刻 + 当前基差，跟着 3 秒一次的刷新跳
         s = self.snap
         live = None
         if s and tv is not None:
@@ -1365,13 +1784,9 @@ class BasisWidget:
         n = len(ys)
         if n < 2 and live is None:
             cv.create_line(x1, (y1 + y2) / 2.0, x2, (y1 + y2) / 2.0,
-                           fill=COL["line"], width=1, dash=(2, 4))
+                           fill=C["line"], width=1, dash=(2, 4))
             return
 
-        # 纵轴量程：直接取「面板内这一小时的真实最高 / 最低」铺满走势区，
-        # 最高点贴顶、最低点贴底，趋势线被拉高，小波动也看得出来。
-        # 目标值每分钟只重算一次（跟着分钟走），实际值由 _scale_tick 分帧挪过去，
-        # 所以曲线是缓缓移动的，不会跟着每 3 秒的行情一跳一跳。
         span_vals = list(ys) + ([live[1]] if live else [])
         cur_min = int(tv)
         if (self.scale_up is None or self._scale_min != cur_min):
@@ -1383,119 +1798,162 @@ class BasisWidget:
         span = float(top - bot) or 1.0
 
         def py(v):
-            # 线性映射：top 在 y1，bot 在 y2，中间按比例
             return y2 - (v - bot) * (y2 - y1) / span
 
-        # 校准动画：把「还要挪多少」交给 _scale_tick 分帧完成（render 里排，
-        # 避免在画到一半的时候重入 render）
         tu, td = self.scale_target
         if tu is not None and td is not None and (
                 abs(tu - top) > 1e-3 or abs(td - bot) > 1e-3):
             self._scale_kick()
 
-        # 曲线 + 活动点合成一条折线再描，收尾不会缺一格
         line_x = list(xs)
         line_y = [py(v) for v in ys]
+        for x_, y_, hh_, v_ in zip(xs, line_y, hhmms, ys):
+            self._spark_pts_px.append((x_, y_, hh_, base + v_))
         if live:
+            ly_live = py(live[1])
             line_x.append(live[0])
-            line_y.append(py(live[1]))
+            line_y.append(ly_live)
+            live_hh = s["data_dt"].strftime("%H:%M") if s and s.get("data_dt") else "最新"
+            self._spark_pts_px.append((live[0], ly_live, live_hh, base + live[1]))
 
         if len(line_x) >= 2:
             poly = []
             for i in range(len(line_x)):
                 poly.extend([line_x[i], line_y[i]])
-            cv.create_line(*poly, fill=spark_col, width=2.4, joinstyle="round")
+            cv.create_line(*poly, fill=spark_col, width=2.2, joinstyle="round")
 
-        # 0 轴和面积都不画了，只留一条线；曲线本身铺满走势区
-        # 左上角标当日最高基差、左下角标最低基差（都是绝对基差，不是相对开盘）
+        # 角落极值文字 + 轻量底胶囊，避免最高点数字与走势蓝线糊在一起
         vmax = max(span_vals) if span_vals else 0.0
         vmin = min(span_vals) if span_vals else 0.0
         htxt = self._fmt_basis(base + vmax)
         ltxt = self._fmt_basis(base + vmin)
-        # 字号 5.5 而不是 6.0：再大就会压到走势线本身，这块地方只有 40px 宽
         hsize = self._fit(htxt, 5.5, "bold", FNUM, 44, floor=4.0)
         lsize = self._fit(ltxt, 5.5, "bold", FNUM, 44, floor=4.0)
-        # 标注画在文字层（实心），不跟着「走势线不透明度」一起变淡
-        tcv = self.cv
-        tcv.create_text(x1 + 1.5, y1, text=htxt, anchor="nw", fill="#ff9d9d",
-                        font=self._font(hsize, "bold", FNUM))
-        # 最低基差贴着卡片最底边，和左下角百分比同一水平线，横向错开不打架
-        tcv.create_text(x1 + 1.5, COMPACT_H - 1, text=ltxt, anchor="sw",
-                        fill="#5ff0ac", font=self._font(lsize, "bold", FNUM))
+        pill_bg = _blend_col(C["bg2"], C["bg"], 0.78)
+        pill_bd = _blend_col(C["line"], C["bg"], 0.55)
 
-        # 最新点：红点（去掉原来的最高 / 最低两个点）
+        hw = self._measure(htxt, hsize, "bold", FNUM)
+        hh = max(8.5, hsize * 1.45)
+        self._round_rect(x1 + 1, y1 - 0.5, x1 + hw + 5, y1 + hh, 2.5,
+                         fill=pill_bg, outline=pill_bd, width=0.6)
+        cv.create_text(x1 + 3, y1 + hh / 2.0, text=htxt, anchor="w", fill=C["hi_txt"],
+                       font=self._font(hsize, "bold", FNUM))
+
+        lw = self._measure(ltxt, lsize, "bold", FNUM)
+        lh = max(8.5, lsize * 1.45)
+        self._round_rect(x1 + 1, COMPACT_H - lh - 1.5, x1 + lw + 5, COMPACT_H - 1, 2.5,
+                         fill=pill_bg, outline=pill_bd, width=0.6)
+        cv.create_text(x1 + 3, COMPACT_H - lh / 2.0 - 1.2, text=ltxt, anchor="w",
+                       fill=C["lo_txt"], font=self._font(lsize, "bold", FNUM))
+
+        # 最新点：红点
         if live:
             lx2_, ly2_ = live[0], py(live[1])
-            cx = min(max(lx2_, 2.0), W - 2.0)
-            cv.create_oval(cx - 2.2, ly2_ - 2.2, cx + 2.2, ly2_ + 2.2,
-                           fill=COL["up"], outline="")
+            cx = min(max(lx2_, 2.5), W - 2.5)
+            cv.create_oval(cx - 2.3, ly2_ - 2.3, cx + 2.3, ly2_ + 2.3,
+                           fill=C["up"], outline=C["bg"], width=0.8)
 
     def _render_detail(self, W):
         cv = self.cv
+        C = self.C
         s = self.snap
         y = COMPACT_H
 
-        cv.create_line(14, y + 8, W - 14, y + 8, fill=COL["line"])
+        cv.create_line(14, y + 6, W - 14, y + 6, fill=C["line"])
 
-        def row_label(x, yy, text, col=COL["sub"], size=9, weight="normal", anchor="w", fam=None):
-            cv.create_text(x, yy, text=text, fill=col, anchor=anchor,
+        def row_label(x, yy, text, col=None, size=9, weight="normal", anchor="w", fam=None):
+            cv.create_text(x, yy, text=text, fill=col or C["sub"], anchor=anchor,
                            font=self._font(size, weight, fam))
 
         if not s:
-            row_label(W / 2.0, y + 40, "等待行情数据…", COL["dim"], 9, anchor="center")
+            row_label(W / 2.0, y + 40, "等待行情数据…", C["dim"], 9, anchor="center")
             return
 
         sp = s["spot"]
         # 现货
-        cv.create_text(16, y + 30, text="现货", anchor="w", fill=COL["dim"],
+        cv.create_text(16, y + 26, text="现货", anchor="w", fill=C["dim"],
                        font=self._font(8))
-        cv.create_text(46, y + 30, text="%.2f" % sp["price"], anchor="w", fill=COL["fg"],
+        cv.create_text(46, y + 26, text="%.2f" % sp["price"], anchor="w", fill=C["fg"],
                        font=self._font(11, "bold", FNUM))
         schg = sp["price"] - sp["preclose"]
         spct = schg / sp["preclose"] * 100 if sp["preclose"] else 0.0
-        scol = COL["up"] if schg > 0 else (COL["down"] if schg < 0 else COL["sub"])
-        cv.create_text(W - 16, y + 30, text="%+.2f  %+.2f%%" % (schg, spct), anchor="e",
+        scol = C["up"] if schg > 0 else (C["down"] if schg < 0 else C["sub"])
+        cv.create_text(W - 16, y + 26, text="%+.2f  %+.2f%%" % (schg, spct), anchor="e",
                        fill=scol, font=self._font(9, family=FNUM))
-        row_label(16, y + 50,
+        row_label(16, y + 45,
                   "开 %.2f   高 %.2f   低 %.2f" % (sp["open"], sp["high"], sp["low"]),
-                  COL["dim"], 7.5)
+                  C["dim"], 7.5)
 
         # 期货加权
-        cv.create_text(16, y + 76, text="加权", anchor="w", fill=COL["dim"],
+        cv.create_text(16, y + 69, text="加权", anchor="w", fill=C["dim"],
                        font=self._font(8))
-        cv.create_text(46, y + 76, text="%.2f" % s["wp"], anchor="w", fill=COL["fg"],
+        cv.create_text(46, y + 69, text="%.2f" % s["wp"], anchor="w", fill=C["fg"],
                        font=self._font(11, "bold", FNUM))
-        wcol = COL["up"] if s["wp_chg"] > 0 else (COL["down"] if s["wp_chg"] < 0 else COL["sub"])
-        cv.create_text(W - 16, y + 76, text="%+.2f  %+.2f%%" % (s["wp_chg"], s["wp_chg_pct"]),
+        wcol = C["up"] if s["wp_chg"] > 0 else (C["down"] if s["wp_chg"] < 0 else C["sub"])
+        cv.create_text(W - 16, y + 69, text="%+.2f  %+.2f%%" % (s["wp_chg"], s["wp_chg_pct"]),
                        anchor="e", fill=wcol, font=self._font(9, family=FNUM))
 
-        cv.create_line(14, y + 92, W - 14, y + 92, fill=COL["line"])
+        # 今日基差对比（昨收 / 较昨收变化 / 开盘基差）
+        by = y + 91
+        b_pre = s.get("basis_pre")
+        b_chg = s.get("basis_chg")
+        b_open = s.get("basis_open")
+        if b_open is None and self.spark:
+            b_open = float(self.spark[0][1])
+        if s.get("phase") == "pre":
+            row_label(16, by, "昨收 %s" % self._fmt_basis(s["basis"]), C["sub"], 7.5, fam=FNUM)
+            row_label(W - 16, by, "上交易日收盘口径", C["dim"], 7.5, anchor="e")
+        else:
+            pre_txt = ("昨收 %s" % self._fmt_basis(b_pre)) if b_pre is not None else "昨收 --"
+            row_label(16, by, pre_txt, C["dim"], 7.5, fam=FNUM)
+            if b_chg is not None:
+                # 基差变大(+)红、变小(-)绿
+                ccol = C["up"] if b_chg > 0 else (C["down"] if b_chg < 0 else C["sub"])
+                row_label(W / 2.0, by, "较昨收 %s" % self._fmt_basis(b_chg),
+                          ccol, 7.5, "bold", anchor="center", fam=FNUM)
+            if b_open is not None:
+                row_label(W - 16, by, "开盘 %s" % self._fmt_basis(b_open),
+                          C["dim"], 7.5, anchor="e", fam=FNUM)
 
-        # 合约表
+        cv.create_line(14, y + 106, W - 14, y + 106, fill=C["line"])
+
+        # 合约表 + 隐形权重占比底条
         c_px, c_price, c_chg, c_oi = 16, 120, 172, 232
-        hy = y + 106
-        row_label(c_px, hy, "合约", COL["dim"], 7.5)
-        row_label(c_price, hy, "最新", COL["dim"], 7.5, anchor="e")
-        row_label(c_chg, hy, "涨跌", COL["dim"], 7.5, anchor="e")
-        row_label(c_oi, hy, "持仓", COL["dim"], 7.5, anchor="e")
-        row_label(W - 16, hy, "权重", COL["dim"], 7.5, anchor="e")
+        hy = y + 120
+        row_label(c_px, hy, "合约", C["dim"], 7.5)
+        row_label(c_price, hy, "最新", C["dim"], 7.5, anchor="e")
+        row_label(c_chg, hy, "涨跌", C["dim"], 7.5, anchor="e")
+        row_label(c_oi, hy, "持仓", C["dim"], 7.5, anchor="e")
+        row_label(W - 16, hy, "权重", C["dim"], 7.5, anchor="e")
 
-        ry = y + 124
+        bar_col = _blend_col(C["bar"], C["bg"], 0.45)
+        bar_max_w = max(36.0, (W - 14) - (c_oi + 6))   # 严格落在「权重」列内，绝不切穿「持仓」数字
+        max_w = max((float(r["w"]) for r in s["rows"]), default=0.5)
+        bar_norm = max(0.5, max_w)
+        ry = y + 139
         for r in s["rows"]:
-            rcol = COL["up"] if r["chg"] > 0 else (COL["down"] if r["chg"] < 0 else COL["sub"])
-            row_label(c_px, ry, r["code"], COL["fg"], 8.5, "bold", fam=FNUM)
-            row_label(c_price, ry, "%.2f" % r["price"], COL["fg"], 8.5, anchor="e", fam=FNUM)
+            # 横向权重进度底条（右对齐落在权重列内，一眼看清主力与远月占比）
+            bw = max(4.0, bar_max_w * min(1.0, max(0.0, float(r["w"]) / bar_norm)))
+            self._round_rect(W - 14 - bw, ry - 7.5, W - 14, ry + 7.5, 2.5,
+                             fill=bar_col, outline="")
+            rcol = C["up"] if r["chg"] > 0 else (C["down"] if r["chg"] < 0 else C["sub"])
+            row_label(c_px, ry, r["code"], C["fg"], 8.5, "bold", fam=FNUM)
+            row_label(c_price, ry, "%.2f" % r["price"], C["fg"], 8.5, anchor="e", fam=FNUM)
             row_label(c_chg, ry, "%+.2f" % r["chg"], rcol, 8.5, anchor="e", fam=FNUM)
-            row_label(c_oi, ry, "{:,}".format(int(r["oi"])), COL["sub"], 8.5, anchor="e", fam=FNUM)
-            row_label(W - 16, ry, "%.1f%%" % (r["w"] * 100), COL["sub"], 8.5, anchor="e", fam=FNUM)
+            row_label(c_oi, ry, "{:,}".format(int(r["oi"])), C["sub"], 8.5, anchor="e", fam=FNUM)
+            row_label(W - 16, ry, "%.1f%%" % (r["w"] * 100), C["sub"], 8.5, anchor="e", fam=FNUM)
             ry += 20
 
-        dy = ry + 2
-        cv.create_line(14, dy, W - 14, dy, fill=COL["line"])
+        dy = ry + 3
+        cv.create_line(14, dy, W - 14, dy, fill=C["line"])
         amt = (" · 成交 %.0f亿" % (sp["amount"] / 1e8)) if sp.get("amount") else ""
+        acfg = self._prod_alert()
+        al_tag = ""
+        if acfg["hi"] is not None or acfg["lo"] is not None:
+            al_tag = " · 预警开"
         cv.create_text(W / 2.0, dy + 16,
-                       text="持仓量加权(文华口径)%s · %ds" % (amt, self.interval),
-                       fill=COL["dim"], anchor="center", font=self._font(7))
+                       text="持仓量加权(文华口径)%s%s · %ds" % (amt, al_tag, self.interval),
+                       fill=C["dim"], anchor="center", font=self._font(7))
 
     # ---------------- 状态 / 数据轮询 ----------------
     def _status(self):
@@ -1513,12 +1971,17 @@ class BasisWidget:
             while True:
                 kind, payload = self.q.get_nowait()
                 if kind == "data":
-                    self.snap = payload
-                    self.err, self.err_count = None, 0
-                    dirty = True
+                    prod, snap = payload
+                    if prod == self.product:
+                        self.snap = snap
+                        self.err, self.err_count = None, 0
+                        self._check_alert(snap)
+                        dirty = True
                 elif kind == "spark":
-                    self.spark = payload or []
-                    dirty = True
+                    prod, pts = payload
+                    if prod == self.product and pts:
+                        self.spark = pts
+                        dirty = True
                 elif kind == "update":
                     self._on_update_info(payload[0], payload[1])
                 elif kind == "progress":
@@ -1534,8 +1997,14 @@ class BasisWidget:
                     self.close()
                     return
                 else:
+                    if isinstance(payload, tuple) and len(payload) == 2:
+                        prod, err_msg = payload
+                        if prod != self.product:
+                            continue
+                    else:
+                        err_msg = payload
                     self.err_count += 1
-                    self.err = payload
+                    self.err = err_msg
                     dirty = True
         except queue.Empty:
             pass
@@ -1564,16 +2033,20 @@ class BasisWidget:
 
     # ---------------- 交互 ----------------
     def _hit(self, x, y):
-        """返回命中的按钮名：'close' / 'toggle' / 'grip' / None"""
+        """返回命中的按钮名：'close' / 'toggle' / 'prod:XX' / 'grip' / None"""
         s = self.S
         W = self.W * s
         H = self.H * s
         if x >= W - 22 * s and y >= H - 22 * s:
             return "grip"
-        if abs(x - (W - 9 * s)) <= 9 * s and abs(y - 14 * s) <= 9 * s:
+        if abs(x - (W - 10 * s)) <= 8.5 * s and abs(y - 12 * s) <= 8.5 * s:
             return "close"
-        if abs(x - (W - 27 * s)) <= 9 * s and abs(y - 14 * s) <= 9 * s:
+        if abs(x - (W - 27 * s)) <= 8.5 * s and abs(y - 12 * s) <= 8.5 * s:
             return "toggle"
+        cx, cy = x / float(s), y / float(s)
+        for x1, y1, x2, y2, pk, _, _, _ in self._prod_btns:
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                return "prod:" + pk
         return None
 
     def _on_press(self, e):
@@ -1583,6 +2056,9 @@ class BasisWidget:
             return
         if hit == "toggle":
             self.toggle()
+            return
+        if hit and hit.startswith("prod:"):
+            self.set_product(hit[5:])
             return
         if hit == "grip":
             self.resize = (e.x_root, e.y_root, self.S)
@@ -1598,10 +2074,7 @@ class BasisWidget:
                 ns = (bw * s0 + dx) / float(bw)
             else:
                 ns = (bh * s0 + dy) / float(bh)
-            # 拖到什么程度就长多大，但不许把窗口顶出屏幕（左上角固定不动）
-            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-            ns = min(ns, (sw - EDGE_PAD - self.root.winfo_x()) / float(bw),
-                     (sh - EDGE_PAD - self.root.winfo_y()) / float(bh))
+            # 不再强制按主屏裁切，确保副屏/屏幕外也能自由缩放
             ns = min(2.5, max(0.75, ns))
             if abs(ns - self.S) >= 0.005:
                 self.S = round(ns, 3)
@@ -1631,10 +2104,14 @@ class BasisWidget:
         self.toggle()
 
     def toggle(self):
+        now_ts = time.monotonic()
+        if now_ts - self._last_toggle_ts < TOGGLE_COOLDOWN:
+            return
+        self._last_toggle_ts = now_ts
         self.expanded = not self.expanded
         self.cfg["expanded"] = self.expanded
         save_cfg(self.cfg)
-        self._apply_geometry(anchor=True)     # 贴边展开时朝屏幕里长，不把面板挤走
+        self._apply_geometry(anchor=True)     # 主屏贴边向内展开；屏幕外/副屏保持原坐标不动
         self.render()
 
     def _build_menu(self):
@@ -1648,26 +2125,96 @@ class BasisWidget:
                           command=lambda: self.check_update_async(True))
         m.add_separator()
         m.add_command(label="收起详情" if self.expanded else "展开详情", command=self.toggle)
+
+        # 品种切换（当前切换 + 顶部快捷按钮自定义 + 一键只看单品种）
+        psub = tk.Menu(m, tearoff=0)
+        pvar = tk.StringVar(value=self.product)
+        for pk in PRODUCT_ORDER:
+            pinfo = PRODUCTS[pk]
+            psub.add_radiobutton(
+                label="切换到 %s (%s)" % (pinfo["name"], pk),
+                variable=pvar, value=pk,
+                command=lambda v=pk: self.set_product(v),
+            )
+        psub.add_separator()
+        en_vars = []
+        for pk in PRODUCT_ORDER:
+            pinfo = PRODUCTS[pk]
+            ev = tk.BooleanVar(value=(pk in self.enabled_products))
+            en_vars.append(ev)
+            psub.add_checkbutton(
+                label="外置按钮包含 %s (%s)" % (pinfo["name"], pinfo["short"]),
+                variable=ev,
+                command=lambda v=pk, bv=ev: self.toggle_enabled_product(v, bv.get()),
+            )
+        psub.add_separator()
+        for pk in PRODUCT_ORDER:
+            pinfo = PRODUCTS[pk]
+            psub.add_command(
+                label="只看 %s" % pinfo["name"],
+                command=lambda v=pk: self.set_only_product(v),
+            )
+        psub.add_command(label="显示全部三品种", command=lambda: self.set_enabled_products(list(PRODUCT_ORDER)))
+        m.add_cascade(label="品种切换（%s）" % PRODUCTS[self.product]["name"], menu=psub)
+
+        # 基差提醒（上限 / 下限 / 提示音）
+        acfg = self._prod_alert()
+        al_parts = []
+        if acfg["lo"] is not None:
+            al_parts.append("<%s" % self._fmt_basis(acfg["lo"]))
+        if acfg["hi"] is not None:
+            al_parts.append(">%s" % self._fmt_basis(acfg["hi"]))
+        al_lbl = "基差提醒（%s）" % (" / ".join(al_parts) if al_parts else "未开启")
+        alsub = tk.Menu(m, tearoff=0)
+        hi_txt = ("当前 %s" % self._fmt_basis(acfg["hi"])) if acfg["hi"] is not None else "未设置"
+        lo_txt = ("当前 %s" % self._fmt_basis(acfg["lo"])) if acfg["lo"] is not None else "未设置"
+        alsub.add_command(label="设置上限提醒…（%s）" % hi_txt,
+                          command=lambda: self.prompt_alert("hi"))
+        alsub.add_command(label="设置下限提醒…（%s）" % lo_txt,
+                          command=lambda: self.prompt_alert("lo"))
+        sndvar = tk.BooleanVar(value=acfg["sound"])
+        alsub.add_checkbutton(label="触发时播放提示音", variable=sndvar,
+                              command=lambda: self.set_alert_sound(sndvar.get()))
+        if al_parts:
+            alsub.add_separator()
+            alsub.add_command(label="清除当前品种提醒", command=self.clear_alert)
+        m.add_cascade(label=al_lbl, menu=alsub)
         m.add_separator()
+
+        # 外观主题
+        tsub = tk.Menu(m, tearoff=0)
+        tvar = tk.StringVar(value=self.theme)
+        for tk_ in THEME_ORDER:
+            tsub.add_radiobutton(
+                label=THEMES[tk_]["label"],
+                variable=tvar, value=tk_,
+                command=lambda v=tk_: self.set_theme(v),
+            )
+        m.add_cascade(label="外观主题（%s）" % self.C["label"], menu=tsub)
+
         sub = tk.Menu(m, tearoff=0)
+        ivar = tk.IntVar(value=self.interval)
         for iv in INTERVAL_CHOICES:
-            sub.add_radiobutton(label="%d 秒" % iv, value=iv,
+            sub.add_radiobutton(label="%d 秒" % iv, variable=ivar, value=iv,
                                 command=lambda v=iv: self.set_interval(v))
         m.add_cascade(label="刷新间隔（当前 %ds）" % self.interval, menu=sub)
         m.add_command(label="立即刷新", command=self.refresh_now)
         dsub = tk.Menu(m, tearoff=0)
+        dvar = tk.IntVar(value=self.dec)
         for dv in DEC_CHOICES:
-            dsub.add_radiobutton(label="%d 位小数" % dv, value=dv,
+            dsub.add_radiobutton(label="%d 位小数" % dv, variable=dvar, value=dv,
                                  command=lambda v=dv: self.set_decimals(v))
         m.add_cascade(label="小数点位数（当前 %d 位）" % self.dec, menu=dsub)
         asub = tk.Menu(m, tearoff=0)
+        avar = tk.DoubleVar(value=self.alpha)
         for av in ALPHA_CHOICES:
-            asub.add_radiobutton(label="%d%%" % int(round(av * 100)), value=av,
+            asub.add_radiobutton(label="%d%%" % int(round(av * 100)), variable=avar, value=av,
                                  command=lambda v=av: self.set_alpha(v))
         m.add_cascade(label="窗口不透明度（当前 %d%%）" % int(round(self.alpha * 100)), menu=asub)
         ssub = tk.Menu(m, tearoff=0)
+        svar = tk.DoubleVar(value=self.spark_alpha)
         for sv in SPARK_ALPHA_CHOICES:
-            ssub.add_radiobutton(label="%d%%" % int(round(sv * 100)), value=sv,
+            ssub.add_radiobutton(label="%d%%" % int(round(sv * 100)), variable=svar, value=sv,
                                  command=lambda v=sv: self.set_spark_alpha(v))
         m.add_cascade(label="走势线不透明度（当前 %d%%）" % int(round(self.spark_alpha * 100)),
                       menu=ssub)
@@ -1681,6 +2228,8 @@ class BasisWidget:
         m.add_command(label="回到屏幕右上角", command=self.reset_pos)
         m.add_separator()
         m.add_command(label="退出", command=self.close)
+        # 保留所有菜单变量引用，防止弹窗期间被 GC 导致单选/勾选标记消失
+        self._menu_vars = [pvar, sndvar, tvar, ivar, dvar, avar, svar, topvar, autov] + en_vars
         return m
 
     def _on_menu(self, e):
@@ -1689,6 +2238,129 @@ class BasisWidget:
             m.tk_popup(e.x_root, e.y_root)
         finally:
             m.grab_release()
+
+    def set_product(self, prod):
+        p = str(prod or DEFAULT_PRODUCT).upper()
+        if p not in PRODUCTS:
+            return
+        if p not in self.enabled_products:
+            self.enabled_products = [k for k in PRODUCT_ORDER if k in self.enabled_products or k == p]
+            self.cfg["enabled_products"] = list(self.enabled_products)
+        if p == self.product:
+            save_cfg(self.cfg)
+            self.render()
+            return
+        self.product = p
+        self.cfg["product"] = p
+        save_cfg(self.cfg)
+        self.snap = None
+        self.spark = []
+        self._spark_pts_px = []
+        self.scale_up = None
+        self.scale_dn = None
+        self.scale_target = (None, None)
+        self._scale_min = None
+        self._alert_state = None
+        self._alert_flash = 0
+        self.err = None
+        self.err_count = 0
+        self.feed.kick()
+        self.spark_feed.kick(force=True)
+        self.render()
+
+    def set_enabled_products(self, prods):
+        en = [p for p in PRODUCT_ORDER if p in prods]
+        if not en:
+            en = [self.product]
+        self.enabled_products = en
+        self.cfg["enabled_products"] = list(en)
+        if self.product not in en:
+            self.set_product(en[0])
+        else:
+            save_cfg(self.cfg)
+            self.render()
+
+    def toggle_enabled_product(self, prod, on):
+        en = list(self.enabled_products)
+        if on:
+            if prod not in en:
+                en.append(prod)
+        else:
+            if len(en) <= 1 and prod in en:
+                return   # 至少保留一个品种
+            en = [p for p in en if p != prod]
+        self.set_enabled_products(en)
+
+    def set_only_product(self, prod):
+        if prod not in PRODUCTS:
+            return
+        self.enabled_products = [prod]
+        self.cfg["enabled_products"] = [prod]
+        self.set_product(prod)
+
+    def set_theme(self, th):
+        t = str(th or DEFAULT_THEME).lower()
+        if t not in THEMES or t == self.theme:
+            return
+        self.theme = t
+        self.C = THEMES[t]
+        self.cfg["theme"] = t
+        save_cfg(self.cfg)
+        if self._use_dwm:
+            try:
+                self.root.configure(bg=self.C["bg"])
+                self.cv.configure(bg=self.C["bg"])
+            except Exception:
+                pass
+        self.render()
+
+    def prompt_alert(self, kind):
+        acfg = self._prod_alert()
+        cur = acfg[kind]
+        label = "上限（基差 ≥ 此值时提醒）" if kind == "hi" else "下限（基差 ≤ 此值时提醒）"
+        init = ("%.1f" % cur) if cur is not None else ""
+        val = simpledialog.askstring(
+            "%s · 基差提醒" % PRODUCTS[self.product]["name"],
+            "输入%s：\n（留空点确定即清除该项）" % label,
+            initialvalue=init,
+            parent=self.root,
+        )
+        if val is None:
+            return
+        s = val.strip()
+        if not s:
+            acfg[kind] = None
+        else:
+            try:
+                acfg[kind] = float(s)
+            except ValueError:
+                messagebox.showwarning(APP_NAME, "请输入有效数字（如 80 或 -10）。", parent=self.root)
+                return
+        self.alerts[self.product] = acfg
+        self.cfg["alerts"] = self.alerts
+        save_cfg(self.cfg)
+        self._alert_state = None
+        if self.snap:
+            self._check_alert(self.snap)
+        self.render()
+
+    def set_alert_sound(self, on):
+        acfg = self._prod_alert()
+        acfg["sound"] = bool(on)
+        self.alerts[self.product] = acfg
+        self.cfg["alerts"] = self.alerts
+        save_cfg(self.cfg)
+
+    def clear_alert(self):
+        acfg = self._prod_alert()
+        acfg["hi"] = None
+        acfg["lo"] = None
+        self.alerts[self.product] = acfg
+        self.cfg["alerts"] = self.alerts
+        save_cfg(self.cfg)
+        self._alert_state = None
+        self._alert_flash = 0
+        self.render()
 
     def set_interval(self, v):
         self.interval = int(v)

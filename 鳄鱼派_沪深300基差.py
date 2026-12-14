@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-鳄鱼派 · 沪深300 基差悬浮窗  v1.5.0
+鳄鱼派 · 沪深300 基差悬浮窗  v1.5.1
 ================================================================
 基差 = 沪深300 现货指数 − IF 全挂牌合约「持仓量加权」价
      （与文华财经 "300股指加权" 口径一致，自动换月、自动跳过已到期合约）
@@ -61,7 +61,7 @@ DEFAULT_SCALE = 1.725       # 默认缩放比例
 # =============================================
 
 APP_NAME = "鳄鱼派 沪深300基差"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 APP_TITLE = "%s v%s" % (APP_NAME, APP_VERSION)
 HEAD_TITLE = "鳄鱼派 · 沪深300基差"   # 默认标题（切换品种时随品种变化）
 PRODUCTS = {
@@ -1088,6 +1088,12 @@ class BasisWidget:
         self._upd_t0 = 0.0
         self._upd_redraw = 0.0
         self._upd_status = ""       # 进度条下方的状态行
+        self._upd_err_msg = ""      # 更新失败时的醒目提示（不覆盖更新说明）
+        self._upd_gen = 0           # 下载任务代次，取消后作废旧线程回调
+        self._upd_sess = None       # 当前下载 Session，取消时主动关闭以打断阻塞
+        self._upd_text = None       # 更新说明可滚动文本框
+        self._upd_sb = None         # 极简暗色自绘滚动条
+        self._upd_sb_range = (0.0, 1.0)
 
         try:
             self.S = min(2.5, max(0.75, float(self.cfg.get("scale", DEFAULT_SCALE) or DEFAULT_SCALE)))
@@ -1269,7 +1275,7 @@ class BasisWidget:
         if not pts:
             self._clear_spark_hover()
             return
-        best = min(pts, key=lambda p: abs(p[0] - cx))
+        best = min(enumerate(pts), key=lambda item: (abs(item[1][0] - cx), -item[0]))[1]
         if self._hover_spark == best:
             return
         self._hover_spark = best
@@ -1706,32 +1712,61 @@ class BasisWidget:
         self.render()
         self._scale_kick()
 
+    def _spark_window(self):
+        """计算走势线滚动窗口内的数据点与实时活动点，保证时间单调向右且不显示未收盘超前分钟。"""
+        pts = list(self.spark or [])
+        if len(pts) < 2:
+            return None
+        base = float(pts[0][1])
+        s = self.snap
+        tv = None
+        if s and s.get("live") and s.get("data_dt"):
+            tv = _sess_min_f(s["data_dt"])
+        if tv is None:
+            tv = _sess_min_f(datetime.datetime.now())
+        if tv is None:
+            tv = _sess_min(pts[-1][0])
+        if tv is None:
+            tv = 0.0
+
+        lo = float(SPARK_WINDOW - SPARK_LEAD)
+        hi = float(SESS_MIN - SPARK_WINDOW)
+        L = min(max(tv - lo, 0.0), hi)
+
+        cur_min_limit = int(tv) if (s and s.get("live")) else None
+        pts_win = []
+        for hhmm, v in pts:
+            i = _sess_min(hhmm)
+            if i is None or i < L - 1e-6:
+                continue
+            # 盘中过滤掉时间戳超前于当前实时分钟的 K 线（如结束时间戳导致的 +1 分钟），
+            # 避免出现「当前 10:23 悬停却显示 10:24」以及实时点落在末点左侧而向左偏离。
+            if cur_min_limit is not None and i > cur_min_limit:
+                continue
+            pts_win.append((i, hhmm, float(v)))
+
+        live_pt = None
+        if s and tv is not None:
+            live_i = min(tv, L + SPARK_WINDOW)
+            if pts_win and live_i < pts_win[-1][0]:
+                live_i = min(max(live_i, pts_win[-1][0]), L + SPARK_WINDOW)
+            live_hh = s["data_dt"].strftime("%H:%M") if s.get("data_dt") else "最新"
+            live_pt = (live_i, live_hh, float(s["basis"]))
+
+        return base, tv, L, pts_win, live_pt
+
     def _spark_extremes(self):
         """返回走势窗口内（含活动点）的最高 / 最低基差文本，供左上、左下两处标注用。
 
         和 _render_spark 用同一套滚动窗口算法，所以标注画在哪一帧都对得上曲线。
         """
-        pts = list(self.spark or [])
-        if len(pts) < 2:
+        win = self._spark_window()
+        if win is None:
             return None, None, None
-        base = float(pts[0][1])
-        tv = _sess_min_f(datetime.datetime.now())
-        if tv is None:
-            tv = _sess_min(pts[-1][0])
-        if tv is None:
-            tv = 0.0
-        lo = float(SPARK_WINDOW - SPARK_LEAD)
-        hi = float(SESS_MIN - SPARK_WINDOW)
-        L = min(max(tv - lo, 0.0), hi)
-        vals = []
-        for hhmm, v in pts:
-            i = _sess_min(hhmm)
-            if i is None or i < L - 1e-6:
-                continue
-            vals.append(float(v))
-        s = self.snap
-        if s:
-            vals.append(float(s["basis"]))
+        base, _tv, _L, pts_win, live_pt = win
+        vals = [v for _, _, v in pts_win]
+        if live_pt is not None:
+            vals.append(live_pt[2])
         if not vals:
             return None, None, None
         return base, max(vals), min(vals)
@@ -1747,39 +1782,26 @@ class BasisWidget:
         y2 = COMPACT_H - 15
         if x2 - x1 < 16 or y2 - y1 < 8:
             return
-        pts = list(self.spark or [])
-        if len(pts) < 2:
+        win = self._spark_window()
+        if win is None:
             cv.create_line(x1, (y1 + y2) / 2.0, x2, (y1 + y2) / 2.0,
                            fill=C["line"], width=1, dash=(2, 4))
             return
 
-        base = float(pts[0][1])
-
-        tv = _sess_min_f(datetime.datetime.now())
-        if tv is None:
-            tv = _sess_min(pts[-1][0])
-        if tv is None:
-            tv = 0.0
-        lo = float(SPARK_WINDOW - SPARK_LEAD)
-        hi = float(SESS_MIN - SPARK_WINDOW)
-        L = min(max(tv - lo, 0.0), hi)
+        base, tv, L, pts_win, live_pt = win
 
         def px(i):
             return x1 + (x2 - x1) * (i - L) / float(SPARK_WINDOW)
 
         xs, ys, hhmms = [], [], []
-        for hhmm, v in pts:
-            i = _sess_min(hhmm)
-            if i is None or i < L - 1e-6:
-                continue
+        for i, hhmm, v in pts_win:
             xs.append(px(i))
-            ys.append(float(v) - base)
+            ys.append(v - base)
             hhmms.append(hhmm)
 
-        s = self.snap
         live = None
-        if s and tv is not None:
-            live = (px(min(tv, L + SPARK_WINDOW)), float(s["basis"]) - base)
+        if live_pt is not None:
+            live = (px(live_pt[0]), live_pt[2] - base)
 
         n = len(ys)
         if n < 2 and live is None:
@@ -1813,7 +1835,7 @@ class BasisWidget:
             ly_live = py(live[1])
             line_x.append(live[0])
             line_y.append(ly_live)
-            live_hh = s["data_dt"].strftime("%H:%M") if s and s.get("data_dt") else "最新"
+            live_hh = live_pt[1]
             self._spark_pts_px.append((live[0], ly_live, live_hh, base + live[1]))
 
         if len(line_x) >= 2:
@@ -2008,6 +2030,9 @@ class BasisWidget:
                     dirty = True
         except queue.Empty:
             pass
+        if self._updating and self._upd_mode == "progress" and self.upd_win is not None:
+            if time.time() - self._upd_redraw >= 0.45:
+                self._refresh_progress()
         if dirty:
             if self._size() != (self.W, self.H):
                 self._apply_geometry()
@@ -2471,7 +2496,25 @@ class BasisWidget:
         cv = tk.Canvas(win, bg=TRANSPARENT_KEY, highlightthickness=0, bd=0)
         cv.pack(fill="both", expand=True)
         cv.bind("<Button-1>", self._on_upd_click)
+        cv.bind("<MouseWheel>", self._on_upd_wheel)
+
+        txt = tk.Text(
+            win, bg=COL["bg2"], fg=COL["sub"], bd=0, highlightthickness=0,
+            wrap="word", cursor="arrow", padx=0, pady=0, relief="flat",
+            font=self._font(8 * (self.S or 1.0)), selectbackground=COL["line"],
+            selectforeground=COL["fg"], exportselection=False,
+        )
+        txt.configure(yscrollcommand=self._sync_upd_sb)
+        txt.bind("<MouseWheel>", self._on_upd_wheel)
+        txt.bind("<Key>", lambda e: "break")
+
+        sb = tk.Canvas(win, bg=COL["bg2"], highlightthickness=0, bd=0, cursor="hand2")
+        sb.bind("<Button-1>", self._on_upd_sb_click)
+        sb.bind("<B1-Motion>", self._on_upd_sb_drag)
+
         self._upd_cv = cv
+        self._upd_text = txt
+        self._upd_sb = sb
         self.upd_win = win
         self._render_upd_popup()
         # 先画完再挂图标，保证首帧就有内容
@@ -2480,17 +2523,77 @@ class BasisWidget:
         except Exception:
             pass
 
+    def _sync_upd_sb(self, first, last):
+        self._upd_sb_range = (float(first), float(last))
+        sb = self._upd_sb
+        if sb is None or not sb.winfo_ismapped():
+            return
+        try:
+            sb.delete("all")
+            f, l = float(first), float(last)
+            if f <= 0.0 and l >= 1.0:
+                return
+            w = max(4, sb.winfo_width())
+            h = max(12, sb.winfo_height())
+            y1 = max(0, int(round(f * h)))
+            y2 = min(h, max(y1 + 14, int(round(l * h))))
+            self._round_rect_cv(sb, 1, y1, w - 1, y2, 2,
+                                fill=COL["line"], outline="")
+        except Exception:
+            pass
+
+    def _on_upd_wheel(self, e):
+        if self._upd_mode != "info" or self._upd_text is None:
+            return
+        try:
+            delta = -1 if e.delta > 0 else 1
+            self._upd_text.yview_scroll(delta * 2, "units")
+        except Exception:
+            pass
+        return "break"
+
+    def _on_upd_sb_click(self, e):
+        self._scroll_upd_to_y(e.y)
+
+    def _on_upd_sb_drag(self, e):
+        self._scroll_upd_to_y(e.y)
+
+    def _scroll_upd_to_y(self, py):
+        sb = self._upd_sb
+        txt = self._upd_text
+        if sb is None or txt is None:
+            return
+        try:
+            h = max(1, sb.winfo_height())
+            f, l = self._upd_sb_range
+            span = max(0.01, l - f)
+            pos = (py / float(h)) - span / 2.0
+            pos = max(0.0, min(1.0 - span, pos))
+            txt.yview_moveto(pos)
+        except Exception:
+            pass
+
+    def _hide_upd_text(self):
+        for w in (self._upd_text, self._upd_sb):
+            if w is not None:
+                try:
+                    w.place_forget()
+                except Exception:
+                    pass
+
     def _render_upd_popup(self):
         cv = self._upd_cv
         if cv is None or not self.releases:
             return
         cv.delete("all")
         if self._upd_mode == "progress":
+            self._hide_upd_text()
             self._render_upd_progress(cv)
             if self.S != 1.0:
                 cv.scale("all", 0, 0, self.S, self.S)
             return
         w, h = UPD_W, UPD_H
+        s = self.S or 1.0
         it = self.releases[self.upd_idx]
         newest = (self.upd_idx == 0)
         self._round_rect_cv(cv, 0.5, 0.5, w - 0.5, h - 0.5, 10,
@@ -2506,19 +2609,30 @@ class BasisWidget:
                        font=self._font(7))
 
         by = h - 40
+        err_h = 18 if self._upd_err_msg else 0
+        if self._upd_err_msg:
+            cv.create_text(14, by - 10, text=self._upd_err_msg, anchor="w",
+                           fill=COL["up"], font=self._font(7.5), width=w - 28)
+
         notes = it.get("notes") or "（这个版本没填更新说明）"
-        tid = cv.create_text(14, 54, text=notes, anchor="nw", width=w - 28,
-                             justify="left", fill=COL["sub"], font=self._font(8))
-        for _ in range(14):                      # 说明太长就截断，别压到按钮上
-            try:
-                bb = cv.bbox(tid)
-            except Exception:
-                break
-            if not bb or bb[3] <= by - 10:
-                break
-            notes = notes[:max(14, int(len(notes) * 0.86))].rstrip() + "…"
-            cv.itemconfigure(tid, text=notes)
-        self._popup_msg = tid
+        txt = self._upd_text
+        sb = self._upd_sb
+        if txt is not None and sb is not None:
+            tx1, ty1 = 14, 52
+            tw = w - 34
+            th = max(36, by - ty1 - 8 - err_h)
+            txt.configure(state="normal", font=self._font(8 * s))
+            txt.delete("1.0", "end")
+            txt.insert("1.0", notes)
+            txt.yview_moveto(0.0)
+            txt.configure(state="disabled")
+            txt.place(x=int(tx1 * s), y=int(ty1 * s),
+                      width=int(tw * s), height=int(th * s))
+            sb_w = max(5, int(6 * s))
+            sb.place(x=int((w - 16) * s), y=int(ty1 * s),
+                     width=sb_w, height=int(th * s))
+            self.upd_win.after_idle(lambda: self._sync_upd_sb(*txt.yview()))
+        self._popup_msg = None
 
         self._popup_btn(cv, 14, by, 128, by + 26,
                         "立即更新" if newest else "打开网页",
@@ -2580,8 +2694,17 @@ class BasisWidget:
                            text=self._upd_status or "下载完成，正在重启…",
                            anchor="center", fill=COL["ok"], font=self._font(8))
         else:
+            hint = self._upd_status
+            if not hint and done <= 0:
+                if el < 3.0:
+                    hint = "正在连接 GitHub…"
+                else:
+                    hint = "连接较慢（%ds），未开代理可能无法连接…" % int(el)
+            if hint:
+                cv.create_text(w / 2.0, h - 56, text=hint,
+                               anchor="center", fill=COL["dim"], font=self._font(7.5))
             self._popup_btn(cv, w / 2.0 - 52, h - 44, w / 2.0 + 52, h - 16,
-                            "取消", COL["dim"])
+                            "取消", COL["fg"])
         self._popup_msg = None
 
     def _on_upd_click(self, e):
@@ -2609,11 +2732,13 @@ class BasisWidget:
             if 212 <= ex <= 246:
                 if self.upd_idx > 0:
                     self.upd_idx -= 1
+                    self._upd_err_msg = ""
                     self._render_upd_popup()
                 return
             if ex >= 282:
                 if self.upd_idx < len(self.releases) - 1:
                     self.upd_idx += 1
+                    self._upd_err_msg = ""
                     self._render_upd_popup()
                 return
         if ex >= w - 30 and ey <= 34:
@@ -2638,6 +2763,9 @@ class BasisWidget:
             except Exception:
                 pass
             self.upd_win = None
+        self._upd_text = None
+        self._upd_sb = None
+        self._upd_cv = None
 
     def do_update(self):
         info = self.update
@@ -2658,12 +2786,15 @@ class BasisWidget:
         self._updating = True
         self._upd_mode = "progress"
         self._upd_cancel = False
+        self._upd_err_msg = ""
+        self._upd_gen += 1
+        gen = self._upd_gen
         self._upd_done = 0
         self._upd_total = int(info.get("size") or 0)
         self._upd_t0 = time.time()
         self._upd_status = ""          # 清掉上一轮的「正在安装」
         self._render_upd_popup()
-        threading.Thread(target=self._do_self_update, args=(info,), daemon=True).start()
+        threading.Thread(target=self._do_self_update, args=(info, gen), daemon=True).start()
 
     def _upd_progress(self, done, total):
         """下载进度回调（跑在下载线程里，只往队列丢，界面在主线程刷）。"""
@@ -2672,17 +2803,40 @@ class BasisWidget:
     def _upd_cancelled(self):
         return bool(self._upd_cancel)
 
-    def _do_self_update(self, info):
+    def _set_upd_sess(self, sess):
+        self._upd_sess = sess
+
+    def _close_upd_sess_async(self):
+        sess = self._upd_sess
+        self._upd_sess = None
+        if sess is not None:
+            threading.Thread(target=lambda: self._safe_close(sess), daemon=True).start()
+
+    @staticmethod
+    def _safe_close(sess):
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+    def _do_self_update(self, info, gen):
         try:
             tmp = os.path.join(tempfile.gettempdir(),
                                "hs300_update_%s_%d.exe" % (info["version"], os.getpid()))
-            download_release_asset(info, tmp,
-                                   on_progress=self._upd_progress,
-                                   should_cancel=self._upd_cancelled)
+            download_release_asset(
+                info, tmp,
+                on_progress=lambda d, t: (self._upd_progress(d, t) if gen == self._upd_gen else None),
+                should_cancel=lambda: self._upd_cancelled() or gen != self._upd_gen,
+                on_session=self._set_upd_sess,
+            )
+            if gen != self._upd_gen:
+                return
             # 下载完 -> 先切到「正在安装」，让用户看到进度条走满
             self.q.put(("progress", (os.path.getsize(tmp), os.path.getsize(tmp))))
             self.q.put(("installing", None))
             time.sleep(0.5)
+            if gen != self._upd_gen:
+                return
             # 装到旧 exe 旁边、用带版本号的新文件名：
             # 绝不覆盖正在运行的自己（覆盖会让新进程读到半截文件，报 python313.dll 解压失败）
             src_exe = os.path.abspath(sys.executable)
@@ -2699,17 +2853,25 @@ class BasisWidget:
             subprocess.Popen([new_exe, "--updated"], cwd=target_dir, close_fds=True)
             self.q.put(("quit", None))
         except Exception as e:
+            if gen != self._upd_gen:
+                return
             if "已取消" in str(e):
                 self.q.put(("upd_cancel", None))
             else:
                 self.q.put(("upderr", "更新失败：%s" % e))
+        finally:
+            if gen == self._upd_gen:
+                self._upd_sess = None
 
     def _on_upd_cancel_click(self):
         self._upd_cancel = True
-        try:
-            self._upd_cv.itemconfigure(self._popup_msg, text="正在取消…")
-        except Exception:
-            pass
+        self._upd_gen += 1
+        self._upd_busy = False
+        self._updating = False
+        self._upd_status = ""
+        self._close_upd_sess_async()
+        self._upd_mode = "info"
+        self._render_upd_popup()
 
     def _on_upd_cancelled(self):
         self._upd_busy = False
@@ -2731,16 +2893,12 @@ class BasisWidget:
         self._upd_busy = False
         self._updating = False      # 正在下载/安装更新
         self._upd_mode = "info"     # 回到说明卡片，别把错误挤在进度条里
+        self._upd_err_msg = str(msg)
         try:
             self._render_upd_popup()
+            return
         except Exception:
             pass
-        if getattr(self, "_upd_cv", None) is not None:
-            try:
-                self._upd_cv.itemconfigure(self._popup_msg, text=str(msg)[:34])
-                return
-            except Exception:
-                pass
         try:
             messagebox.showwarning(APP_NAME, str(msg))
         except Exception:
@@ -2817,7 +2975,7 @@ def _ver_tuple(v):
     return tuple(out[:3])
 
 
-def _clean_notes(text, limit=400):
+def _clean_notes(text, limit=4000):
     """把 Release 的 markdown 正文压成几行纯文本。"""
     if not text:
         return ""
@@ -2960,21 +3118,40 @@ def _verify_download(path, info):
     return True
 
 
-def download_release_asset(info, dst, attempts=3, on_progress=None, should_cancel=None):
-    """下载 Release 附件到 dst，带进度回调、校验和重试。返回 True / 抛异常。"""
+def _fmt_dl_err(e):
+    """把 requests 底层异常转成可读的中文提示。"""
+    if isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.ReadTimeout)):
+        return "连接 GitHub 超时，请检查网络或代理设置"
+    if isinstance(e, (requests.exceptions.ProxyError, requests.exceptions.SSLError,
+                      requests.exceptions.ConnectionError)):
+        return "无法连接 GitHub，请确认网络或代理已开启"
+    if isinstance(e, requests.exceptions.HTTPError) and e.response is not None:
+        return "下载失败（HTTP %s）" % e.response.status_code
+    return str(e)
+
+
+def download_release_asset(info, dst, attempts=2, on_progress=None, should_cancel=None,
+                           on_session=None):
+    """下载 Release 附件到 dst，带进度回调、校验、快速取消和重试。返回 True / 抛异常。"""
     urls = [u for u in (info.get("exe"), info.get("api_exe")) if u]
     last = None
     total = int(info.get("size") or 0)
     for url in urls:
         api = "api.github.com" in url
         for _ in range(attempts):
+            if should_cancel is not None and should_cancel():
+                raise RuntimeError("已取消")
+            sess = None
             try:
                 headers = {"User-Agent": "hs300-basis-widget/%s" % APP_VERSION,
                            "Accept-Encoding": "identity"}   # 别让代理压缩二进制
                 if api:
                     headers["Accept"] = "application/octet-stream"
                 done = 0
-                with requests.get(url, stream=True, timeout=180, headers=headers) as r:
+                sess = requests.Session()
+                if on_session is not None:
+                    on_session(sess)
+                with sess.get(url, stream=True, timeout=(8, 15), headers=headers) as r:
                     r.raise_for_status()
                     clen = int(r.headers.get("Content-Length") or 0)
                     if clen:
@@ -2993,6 +3170,8 @@ def download_release_asset(info, dst, attempts=3, on_progress=None, should_cance
                     on_progress(total or os.path.getsize(dst), total or os.path.getsize(dst))
                 return True
             except Exception as e:
+                if should_cancel is not None and should_cancel():
+                    raise RuntimeError("已取消")
                 last = e
                 if "已取消" in str(e):
                     raise
@@ -3001,8 +3180,17 @@ def download_release_asset(info, dst, attempts=3, on_progress=None, should_cance
                         os.remove(dst)
                 except OSError:
                     pass
-                time.sleep(1.5)
-    raise RuntimeError(str(last) if last else "下载失败")
+                for _ in range(10):
+                    if should_cancel is not None and should_cancel():
+                        raise RuntimeError("已取消")
+                    time.sleep(0.1)
+            finally:
+                if sess is not None:
+                    try:
+                        sess.close()
+                    except Exception:
+                        pass
+    raise RuntimeError(_fmt_dl_err(last) if last else "下载失败")
 
 
 # ==================================================================

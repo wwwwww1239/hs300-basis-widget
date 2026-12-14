@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/logo.png" width="112" alt="logo"></p>
 
-![Version](https://img.shields.io/badge/version-v1.5.0-orange)
+![Version](https://img.shields.io/badge/version-v1.5.1-orange)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue)
 ![Platform](https://img.shields.io/badge/平台-Windows%2010%2F11-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -49,7 +49,7 @@
 
 ## 下载即用（推荐，不需要装 Python）
 
-到 [Releases](https://github.com/wwwwww1239/hs300-basis-widget/releases) 页面下载 **`eyupai-hs300-basis-v1.5.0.exe`**（约 14 MB，单文件），双击就能用，不用装 Python、不用 pip。
+到 [Releases](https://github.com/wwwwww1239/hs300-basis-widget/releases) 页面下载 **`eyupai-hs300-basis-v1.5.1.exe`**（约 14 MB，单文件），双击就能用，不用装 Python、不用 pip。
 
 > 第一次运行 Windows 可能弹「Windows 已保护你的电脑」→ 点「更多信息」→「仍要运行」。这是没买代码签名证书的正常提示。
 >
@@ -184,6 +184,12 @@ pyinstaller -F -w -n eyupai-hs300-basis --icon 鳄鱼派.ico --add-data "鳄鱼�
 生成的 `dist\eyupai-hs300-basis.exe` 可以直接发给别人双击运行（图标就是仓库里的 `鳄鱼派.ico`，源图是那只鳄鱼摆件）。发布到 Releases 时把文件名带上版本号即可，例如 `eyupai-hs300-basis-v1.3.1.exe`。
 
 ## 更新日志
+
+### v1.5.1 (2026-12-14)
+
+- **修复走势线末端向左偏离与时间显示超前**：盘中 1 分钟 K 线接口若返回以结束时间命名的未收盘超前分钟（如 `10:23` 时出现 `10:24` 柱子），旧版会把 `live` 点画在末点左侧导致末端回折、悬停时也错显下一分钟；现改为统一对齐实时行情时间、过滤超前未收盘分钟并保证折线单调向右，重合时优先命中最新实时点
+- **更新说明弹窗支持滚动阅读**：移除 400 字截断并新增可滚动说明区域与极简暗色滚动条（支持鼠标滚轮与滑块拖动），长更新日志也能完整查看
+- **修复更新下载无法取消与断网无提示**：连接与读取超时拆分为 `timeout=(8, 15)`，点击「取消」时立即作废当前下载任务、异步关闭连接并切回说明页；未开代理或网络异常时，进度页动态提示连接状态并在失败后于卡片底部清晰展示中文错误原因（不覆盖更新说明）
 
 ### v1.5.0 (2026-12-13)
 

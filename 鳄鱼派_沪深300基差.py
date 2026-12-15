@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-鳄鱼派 · 沪深300 基差悬浮窗  v1.5.1
+鳄鱼派 · 沪深300 基差悬浮窗  v1.5.2
 ================================================================
 基差 = 沪深300 现货指数 − IF 全挂牌合约「持仓量加权」价
      （与文华财经 "300股指加权" 口径一致，自动换月、自动跳过已到期合约）
@@ -52,7 +52,7 @@ import requests
 REFRESH_SEC = 3       # 默认刷新间隔（秒），最小 1
 EXTRA_QUARTERS = 3    # 探测后续季月合约数量
 INTERVAL_CHOICES = (1, 2, 3, 5, 10, 30)
-DEC_CHOICES = (1, 2)          # 小数点位数：1 位省空间（默认），2 位看细节
+DEC_CHOICES = (0, 1, 2)       # 小数点位数：0 位整数（默认最清爽），1/2 位看细节
 ALPHA_CHOICES = (1.0, 0.9, 0.8, 0.7, 0.55, 0.4)   # 窗口不透明度（100% = 实心黑）
 DEFAULT_ALPHA = 1.0
 SPARK_ALPHA_CHOICES = (1.0, 0.75, 0.55, 0.4, 0.25)   # 走势线不透明度（与底色混色实现）
@@ -61,13 +61,13 @@ DEFAULT_SCALE = 1.725       # 默认缩放比例
 # =============================================
 
 APP_NAME = "鳄鱼派 沪深300基差"
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 APP_TITLE = "%s v%s" % (APP_NAME, APP_VERSION)
 HEAD_TITLE = "鳄鱼派 · 沪深300基差"   # 默认标题（切换品种时随品种变化）
 PRODUCTS = {
-    "IF": {"name": "沪深300", "short": "300",  "spot": "sh000300", "title": "鳄鱼派 · 沪深300基差",  "compact_title": "沪深300基差"},
-    "IH": {"name": "上证50",  "short": "50",   "spot": "sh000016", "title": "鳄鱼派 · 上证50基差",   "compact_title": "上证50基差"},
-    "IM": {"name": "中证1000", "short": "1000", "spot": "sh000852", "title": "鳄鱼派 · 中证1000基差", "compact_title": "中证1000基差"},
+    "IF": {"name": "沪深300", "short": "300",  "spot": "sh000300", "title": "鳄鱼派 · 沪深300基差",  "compact_title": "300基差"},
+    "IH": {"name": "上证50",  "short": "50",   "spot": "sh000016", "title": "鳄鱼派 · 上证50基差",   "compact_title": "50基差"},
+    "IM": {"name": "中证1000", "short": "1000", "spot": "sh000852", "title": "鳄鱼派 · 中证1000基差", "compact_title": "1000基差"},
 }
 PRODUCT_ORDER = ("IF", "IH", "IM")
 DEFAULT_PRODUCT = "IF"
@@ -170,7 +170,7 @@ SPARK_FILL = "#1e3f6b"
 FN = "Microsoft YaHei UI"
 FNUM = "Segoe UI"
 
-COMPACT_W = 156          # 长方形：宽 156
+COMPACT_W = 104          # 近正方形小方块：宽 104（高度维持 89）
 COMPACT_H = 89           # 104 → 89：切掉零轴下方那条永远空着的背景带（方案 2b）
 SPARK_H = 20             # 走势曲线区域的最小高度（现在曲线铺满整张卡，作为下限用）
 SPARK_TOP = 24           # 走势区域的上边界：与标题留出呼吸感
@@ -644,10 +644,12 @@ _SPARK_CACHE = {}
 
 
 def fetch_basis_series(sess, product=DEFAULT_PRODUCT, force=False):
-    """最近一个交易日的 1 分钟基差曲线：[(HH:MM, 基差), ...]
+    """最近一个交易日的 1 分钟基差曲线：[(HH:MM, 基差, synced), ...]
 
     口径和主数字完全一致：现货收盘 − Σ(合约收盘×该根持仓)/Σ持仓。
     支持多品种（IF / IH / IM），按品种独立缓存 SPARK_SEC 秒。
+    synced=True 表示该分钟至少 50% 活跃持仓的期货合约已真实出线；
+    末尾尚未出期货 K 线的分钟会被截断，避免用旧期货价减新现货造出假波动。
     """
     prod = (product or DEFAULT_PRODUCT).upper()
     if prod not in PRODUCTS:
@@ -694,38 +696,59 @@ def fetch_basis_series(sess, product=DEFAULT_PRODUCT, force=False):
             continue
 
         last = {}
+        eff = {}
         for i, d in enumerate(active):
             prev_keys = [k for k in d if k[:10] < day and d[k][0] > 0 and d[k][1] > 0]
             if prev_keys:
                 last[i] = d[max(prev_keys)]
+                eff[i] = last[i]
         day_pts = []
         prev = None
         for t in times:
             sv = spot[t]
             if sv <= 0:
                 continue
-            num = den = 0.0
-            miss = 0
+            deltas = []
+            hits = []
             for i, d in enumerate(active):
                 hit = d.get(t)
                 if hit and hit[0] > 0 and hit[1] > 0:
+                    if i in last:
+                        deltas.append((hit[0] - last[i][0], hit[1]))
                     last[i] = hit
-                else:
-                    hit = last.get(i)
-                if not hit:
-                    miss += 1
-                    continue
-                px, oi = hit
+                    eff[i] = hit
+                    hits.append((i, True, hit))
+                elif i in eff:
+                    hits.append((i, False, eff[i]))
+            if len(hits) < len(active):
+                continue
+            real_oi = sum(h[2][1] for h in hits if h[1])
+            tot_oi = sum(h[2][1] for h in hits)
+            if tot_oi <= 0:
+                continue
+            # 移仓期各合约 K 线聚合进度不同步：只要至少 15% 持仓的合约已出线，
+            # 就按已出线合约的平均涨跌同步平移未出线合约，避免整段被截成几分钟大空白
+            synced = (real_oi >= tot_oi * 0.15)
+            avg_delta = (sum(dv * w for dv, w in deltas) / sum(w for _, w in deltas)) if deltas else 0.0
+            num = den = 0.0
+            for i, is_real, (px, oi) in hits:
+                if not is_real:
+                    px = eff[i][0] + avg_delta
+                    eff[i] = (px, oi)
                 num += px * oi
                 den += oi
-            if den <= 0 or miss:
+            if den <= 0:
                 continue
             v = sv - num / den
             max_step = max(SPARK_MAX_STEP, sv * 0.005)
-            if prev is not None and abs(v - prev) > max_step:
+            if synced and prev is not None and abs(v - prev) > max_step:
                 v = prev
-            day_pts.append((t[11:16], v))
-            prev = v
+            day_pts.append((t[11:16], v, synced))
+            if synced:
+                prev = v
+        # 截断末尾尚未出期货 1m K 线的未同步分钟，防止旧期货价配新现货产生假尖峰
+        while day_pts and not day_pts[-1][2]:
+            day_pts.pop()
         if day_pts:
             pts = day_pts
             break
@@ -1040,7 +1063,8 @@ class BasisWidget:
 
         self.alive = True
         self.snap = None
-        self.spark = []             # 当日基差 1 分钟曲线 [(HH:MM, 值), ...]
+        self.spark = []             # 当日基差 1 分钟曲线 [(HH:MM, 值, synced), ...]
+        self._live_mins = {}        # 盘中实时采样分钟基差 {prod: {"date": str, "pts": {hhmm: val}}}
         self._spark_pts_px = []     # 走势线在内容坐标系里的点 [(x, y, hhmm, val), ...]
         # 纵轴的当前量程（向上多少 / 向下多少），由 _scale_tick 每分钟慢慢挪过去。
         self.scale_up = None
@@ -1051,9 +1075,11 @@ class BasisWidget:
         self.err = None
         self.err_count = 0
         try:
-            self.dec = 2 if int(self.cfg.get("decimals", 1)) >= 2 else 1
+            _d = int(self.cfg.get("decimals", 0))
+            self.dec = _d if _d in DEC_CHOICES else 0
         except (TypeError, ValueError):
-            self.dec = 1
+            self.dec = 0
+        self.show_plus = bool(self.cfg.get("show_plus", False))
         try:
             self.alpha = min(1.0, max(0.0, float(self.cfg.get("alpha", DEFAULT_ALPHA))))
         except (TypeError, ValueError):
@@ -1072,6 +1098,18 @@ class BasisWidget:
         self._title_default = (PRODUCTS[self.product]["title"], self.C["sub"])
         self._card_item = None
         self.W, self.H = COMPACT_W, COMPACT_H
+        try:
+            self.compact_w = min(320, max(92, int(self.cfg.get("compact_w", COMPACT_W))))
+        except (TypeError, ValueError):
+            self.compact_w = COMPACT_W
+        try:
+            self.compact_h = min(240, max(72, int(self.cfg.get("compact_h", COMPACT_H))))
+        except (TypeError, ValueError):
+            self.compact_h = COMPACT_H
+        self.W, self.H = self.compact_w, self.compact_h
+        self._tail_item = None
+        self._tail_default = ("", self.C["sub"], None)
+        self._tail_avail = 60
         self.drag = None
         self.resize = None
         self.autostart_var = None
@@ -1156,9 +1194,14 @@ class BasisWidget:
         self.root.after(8000, lambda: self.check_update_async(False))
 
     # ---------------- 布局 ----------------
-    def _fmt_basis(self, v):
-        """基差点数：按设置的小数位（默认 1 位，省空间）。"""
-        return ("%+." + str(self.dec) + "f") % v
+    def _fmt_basis(self, v, signed=True):
+        """基差点数：按设置的小数位（默认 0 位整数，最清爽）；signed=False 时正数省略 + 号。"""
+        if v is None:
+            return "--"
+        if self.dec == 0 and abs(v) < 0.5:
+            v = 0.0
+        fmt = ("%+." if signed else "%.") + str(self.dec) + "f"
+        return fmt % v
 
     def _fmt_pct(self, v):
         return "%+.2f%%" % v
@@ -1166,8 +1209,8 @@ class BasisWidget:
     def _size(self):
         n = max(1, len(self.snap["rows"]) if self.snap else 3)
         if self.expanded:
-            return EXPANDED_W, 268 + 20 * n
-        return COMPACT_W, COMPACT_H
+            return EXPANDED_W, (268 - COMPACT_H + self.compact_h) + 20 * n
+        return self.compact_w, self.compact_h
 
     def _apply_geometry(self, anchor=True):
         """anchor=True：仅当窗口原本完全在主屏幕内且展开会顶出右/下边时向内贴边展开；
@@ -1262,15 +1305,18 @@ class BasisWidget:
                 self.cv.delete("spark_hover")
             except Exception:
                 pass
-            if self._title_item is not None:
-                txt, col = self._title_default
+            if self._tail_item is not None:
+                txt, col, fnt = self._tail_default
                 try:
-                    self.cv.itemconfigure(self._title_item, text=txt, fill=col)
+                    if fnt is not None:
+                        self.cv.itemconfigure(self._tail_item, text=txt, fill=col, font=fnt)
+                    else:
+                        self.cv.itemconfigure(self._tail_item, text=txt, fill=col)
                 except Exception:
                     pass
 
     def _draw_spark_hover(self, cx):
-        """在走势线上绘制悬停准星，并将顶栏临时切为该分钟的基差读数。"""
+        """在走势线上绘制悬停准星，并将右下角临时切为该分钟的基差读数。"""
         pts = self._spark_pts_px
         if not pts:
             self._clear_spark_hover()
@@ -1279,24 +1325,30 @@ class BasisWidget:
         if self._hover_spark == best:
             return
         self._hover_spark = best
-        px, py, hhmm, val = best
+        px, py, hhmm, val = best[:4]
+        is_live_pt = bool(best[4]) if len(best) >= 5 else False
         C = self.C
         S = self.S
+        ch = self.compact_h
         try:
             self.cv.delete("spark_hover")
             guide_col = _blend_col(C["sub"], C["bg"], 0.45)
-            self.cv.create_line(px * S, SPARK_TOP * S, px * S, (COMPACT_H - 15) * S,
+            self.cv.create_line(px * S, SPARK_TOP * S, px * S, (ch - 15) * S,
                                 fill=guide_col, width=1, dash=(2, 2), tags=("spark_hover",))
             r = 2.8 * S
             dot_col = C["up"] if val > 0 else (C["down"] if val < 0 else C["fg"])
             self.cv.create_oval(px * S - r, py * S - r, px * S + r, py * S + r,
                                 fill=dot_col, outline=C["bg"], width=max(1, int(round(S))),
                                 tags=("spark_hover",))
-            if self._title_item is not None:
+            if self._tail_item is not None:
+                htxt = "%s·%s%s" % (hhmm, self._fmt_basis(val), " 实时" if is_live_pt else "")
+                h_avail = max(32, getattr(self, "_tail_avail", 60))
+                h_sz = self._fit(htxt, 7.2, "bold", FNUM, h_avail, floor=4.8)
                 self.cv.itemconfigure(
-                    self._title_item,
-                    text="%s · %s" % (hhmm, self._fmt_basis(val)),
+                    self._tail_item,
+                    text=htxt,
                     fill=dot_col,
+                    font=self._font(h_sz, "bold", FNUM),
                 )
         except Exception:
             pass
@@ -1372,7 +1424,7 @@ class BasisWidget:
         # 走势线悬停读数
         cx, cy = e.x / float(self.S), e.y / float(self.S)
         if not hit and self.drag is None and self.resize is None \
-                and SPARK_TOP <= cy <= COMPACT_H - 14 and self._spark_pts_px:
+                and SPARK_TOP <= cy <= self.compact_h - 14 and self._spark_pts_px:
             self._draw_spark_hover(cx)
         else:
             self._clear_spark_hover()
@@ -1380,6 +1432,10 @@ class BasisWidget:
         try:
             if hit == "grip":
                 self.cv.configure(cursor="size_nw_se")
+            elif hit == "edge_r":
+                self.cv.configure(cursor="size_we")
+            elif hit == "edge_b":
+                self.cv.configure(cursor="size_ns")
             elif hit:
                 self.cv.configure(cursor="hand2")
             else:
@@ -1542,8 +1598,9 @@ class BasisWidget:
             htxt = PRODUCTS[self.product]["title"]
         hsize = 7.5 if W < 200 else 8.5
         havail = max(24, right_x - 15 - 2)
+        self._title_avail = havail
         hsize = self._fit(htxt, hsize, "bold", FN, havail, floor=5.5)
-        self._title_default = (htxt, C["sub"])
+        self._title_default = (htxt, C["sub"], self._font(hsize, "bold"))
         self._title_item = cv.create_text(
             15, 12, text=htxt, anchor="w", fill=C["sub"],
             font=self._font(hsize, "bold"))
@@ -1560,8 +1617,8 @@ class BasisWidget:
             col = C["up"] if basis > 0 else (C["down"] if basis < 0 else C["fg"])
             if status == "error":
                 col = C["dim"]
-            txt = self._fmt_basis(basis)
-            sub = self._fmt_pct(s["basis_pct"])
+            txt = self._fmt_basis(basis, signed=self.show_plus)
+            sub = ""
             sub_col = col
             foot = "%.2f → %.2f" % (s["spot"]["price"], s["wp"])
             tcol = C["dim"] if status == "pre" else C["sub"]
@@ -1604,8 +1661,14 @@ class BasisWidget:
         is_word = (txt == "未开盘")
         big_fam = FN if is_word else FNUM
         big_size = 13 if is_word else 29
+        ch = self.compact_h
+        foot_y = ch - 6
+        big_y = 22 + (ch - 32) / 2.0
         big_size = self._fit(txt, big_size, "bold", big_fam, W - 2 * NUM_PAD, floor=9)
-        cv.create_text(W / 2.0, 50, text=txt, fill=col, anchor="center",
+        sh_col = _blend_col("#000000", C["bg"], 0.72) if C["bg"] != "#f6f8fb" else _blend_col("#000000", C["bg"], 0.12)
+        cv.create_text(W / 2.0 + 1.2, big_y + 1.4, text=txt, fill=sh_col, anchor="center",
+                       font=self._font(big_size, "bold", big_fam))
+        cv.create_text(W / 2.0, big_y, text=txt, fill=col, anchor="center",
                        font=self._font(big_size, "bold", big_fam))
 
         _b, _hi, _lo = self._spark_extremes()
@@ -1617,6 +1680,7 @@ class BasisWidget:
             self._foot_inset = 0
         lx, rx = 6 + getattr(self, "_foot_inset", 0), W - 6
         span = (rx - lx) - 8
+        self._tail_avail = max(32, rx - lx - 2)
         sub_size, tail_size = 8.5, 7.0
         if tail:
             sw = self._measure(sub, sub_size, "bold", FN) if sub else 0
@@ -1625,21 +1689,24 @@ class BasisWidget:
                 k = span * 0.92 / float(sw + tw)
                 sub_size = max(5.5, sub_size * k)
                 tail_size = max(5.5, tail_size * k)
+        tail_fnt = self._font(tail_size, family=FNUM)
         if s is None:
-            cv.create_text(W / 2.0, COMPACT_FOOT_Y, text=sub, fill=sub_col, anchor="center",
+            cv.create_text(W / 2.0, foot_y, text=sub, fill=sub_col, anchor="center",
                            font=self._font(sub_size, "bold"))
+            self._tail_item = None
+            self._tail_default = ("", tcol, tail_fnt)
         else:
             sub_w = self._measure(sub, sub_size, "bold", FN) if sub else 0
             tail_w = self._measure(tail, tail_size, "normal", FNUM) if tail else 0
             if sub:
-                cv.create_text(lx, COMPACT_FOOT_Y, text=sub, fill=sub_col, anchor="w",
+                cv.create_text(lx, foot_y, text=sub, fill=sub_col, anchor="w",
                                font=self._font(sub_size, "bold"))
-            if tail:
-                cv.create_text(rx, COMPACT_FOOT_Y, text=tail, fill=tcol, anchor="e",
-                               font=self._font(tail_size, family=FNUM))
+            self._tail_default = (tail, tcol, tail_fnt)
+            self._tail_item = cv.create_text(
+                rx, foot_y, text=tail, fill=tcol, anchor="e", font=tail_fnt)
             room = (rx - lx) - sub_w - tail_w - 10
-            if foot and self._measure(foot, 7.5, "normal", FNUM) <= room:
-                cv.create_text(W / 2.0, COMPACT_FOOT_Y, text=foot, fill=tcol, anchor="center",
+            if foot and W >= 200 and self._measure(foot, 7.5, "normal", FNUM) <= room:
+                cv.create_text(W / 2.0, foot_y, text=foot, fill=tcol, anchor="center",
                                font=self._font(7.5, family=FNUM))
 
         if self.expanded:
@@ -1734,16 +1801,55 @@ class BasisWidget:
         L = min(max(tv - lo, 0.0), hi)
 
         cur_min_limit = int(tv) if (s and s.get("live")) else None
-        pts_win = []
-        for hhmm, v in pts:
+        live_mins_map = {}
+        prod_live = self._live_mins.get(self.product)
+        today_str = (s["data_dt"].strftime("%Y-%m-%d")
+                     if (s and s.get("data_dt")) else datetime.datetime.now().strftime("%Y-%m-%d"))
+        if prod_live and prod_live.get("date") == today_str:
+            live_mins_map = prod_live.get("pts", {})
+
+        raw_pts = []
+        seen_i = set()
+        for item in pts:
+            hhmm, v = item[0], float(item[1])
+            synced = bool(item[2]) if len(item) >= 3 else True
             i = _sess_min(hhmm)
-            if i is None or i < L - 1e-6:
+            if i is None:
                 continue
-            # 盘中过滤掉时间戳超前于当前实时分钟的 K 线（如结束时间戳导致的 +1 分钟），
-            # 避免出现「当前 10:23 悬停却显示 10:24」以及实时点落在末点左侧而向左偏离。
             if cur_min_limit is not None and i > cur_min_limit:
                 continue
-            pts_win.append((i, hhmm, float(v)))
+            if not synced:
+                if hhmm in live_mins_map:
+                    v = float(live_mins_map[hhmm])
+                    synced = True
+                else:
+                    continue
+            raw_pts.append((i, hhmm, v, synced, False))
+            seen_i.add(i)
+
+        # 用实时采样补齐历史 K 线末尾到当前分钟之间的空档
+        if live_mins_map:
+            last_hist_i = raw_pts[-1][0] if raw_pts else -1
+            extra = []
+            for hhmm, lv in live_mins_map.items():
+                i = _sess_min(hhmm)
+                if i is None or i <= last_hist_i or i in seen_i:
+                    continue
+                if cur_min_limit is not None and i > cur_min_limit:
+                    continue
+                extra.append((i, hhmm, float(lv), True, True))
+            extra.sort(key=lambda x: x[0])
+            raw_pts.extend(extra)
+
+        pts_win = []
+        prev_i = None
+        for i, hhmm, v, synced, is_live_src in raw_pts:
+            if i < L - 1e-6:
+                prev_i = i
+                continue
+            gap_before = (not synced) or (prev_i is not None and (i - prev_i) > 1.5)
+            pts_win.append((i, hhmm, v, gap_before, is_live_src))
+            prev_i = i
 
         live_pt = None
         if s and tv is not None:
@@ -1751,7 +1857,8 @@ class BasisWidget:
             if pts_win and live_i < pts_win[-1][0]:
                 live_i = min(max(live_i, pts_win[-1][0]), L + SPARK_WINDOW)
             live_hh = s["data_dt"].strftime("%H:%M") if s.get("data_dt") else "最新"
-            live_pt = (live_i, live_hh, float(s["basis"]))
+            live_gap = bool(pts_win and (live_i - pts_win[-1][0]) > 1.5)
+            live_pt = (live_i, live_hh, float(s["basis"]), live_gap)
 
         return base, tv, L, pts_win, live_pt
 
@@ -1764,7 +1871,7 @@ class BasisWidget:
         if win is None:
             return None, None, None
         base, _tv, _L, pts_win, live_pt = win
-        vals = [v for _, _, v in pts_win]
+        vals = [v for _, _, v, _, _ in pts_win]
         if live_pt is not None:
             vals.append(live_pt[2])
         if not vals:
@@ -1777,9 +1884,11 @@ class BasisWidget:
         C = self.C
         self._spark_pts_px = []
         spark_col = _blend_col(C["spark"], C["bg"], self.spark_alpha)
+        gap_col = _blend_col("#e0a94f", C["bg"], max(0.55, self.spark_alpha))
+        ch = self.compact_h
         x1, x2 = 1, W - 1
         y1 = SPARK_TOP
-        y2 = COMPACT_H - 15
+        y2 = ch - 15
         if x2 - x1 < 16 or y2 - y1 < 8:
             return
         win = self._spark_window()
@@ -1793,11 +1902,13 @@ class BasisWidget:
         def px(i):
             return x1 + (x2 - x1) * (i - L) / float(SPARK_WINDOW)
 
-        xs, ys, hhmms = [], [], []
-        for i, hhmm, v in pts_win:
+        xs, ys, hhmms, gaps, live_srcs = [], [], [], [], []
+        for i, hhmm, v, gap_before, is_live_src in pts_win:
             xs.append(px(i))
             ys.append(v - base)
             hhmms.append(hhmm)
+            gaps.append(gap_before)
+            live_srcs.append(is_live_src)
 
         live = None
         if live_pt is not None:
@@ -1829,20 +1940,31 @@ class BasisWidget:
 
         line_x = list(xs)
         line_y = [py(v) for v in ys]
-        for x_, y_, hh_, v_ in zip(xs, line_y, hhmms, ys):
-            self._spark_pts_px.append((x_, y_, hh_, base + v_))
+        line_gap = list(gaps)
+        for x_, y_, hh_, v_, lsrc_ in zip(xs, line_y, hhmms, ys, live_srcs):
+            self._spark_pts_px.append((x_, y_, hh_, base + v_, lsrc_))
         if live:
             ly_live = py(live[1])
             line_x.append(live[0])
             line_y.append(ly_live)
+            line_gap.append(live_pt[3])
             live_hh = live_pt[1]
-            self._spark_pts_px.append((live[0], ly_live, live_hh, base + live[1]))
+            self._spark_pts_px.append((live[0], ly_live, live_hh, base + live[1], True))
 
         if len(line_x) >= 2:
-            poly = []
-            for i in range(len(line_x)):
-                poly.extend([line_x[i], line_y[i]])
-            cv.create_line(*poly, fill=spark_col, width=2.2, joinstyle="round")
+            # 按是否跨越未同步空档分段绘制：已同步/已补完段为实线，未同步空档为琥珀虚线
+            solid_poly = [line_x[0], line_y[0]]
+            for k in range(1, len(line_x)):
+                if line_gap[k]:
+                    if len(solid_poly) >= 4:
+                        cv.create_line(*solid_poly, fill=spark_col, width=2.2, joinstyle="round")
+                    cv.create_line(line_x[k - 1], line_y[k - 1], line_x[k], line_y[k],
+                                   fill=gap_col, width=1.8, dash=(3, 3), capstyle="round")
+                    solid_poly = [line_x[k], line_y[k]]
+                else:
+                    solid_poly.extend([line_x[k], line_y[k]])
+            if len(solid_poly) >= 4:
+                cv.create_line(*solid_poly, fill=spark_col, width=2.2, joinstyle="round")
 
         # 角落极值文字 + 轻量底胶囊，避免最高点数字与走势蓝线糊在一起
         vmax = max(span_vals) if span_vals else 0.0
@@ -1854,19 +1976,20 @@ class BasisWidget:
         pill_bg = _blend_col(C["bg2"], C["bg"], 0.78)
         pill_bd = _blend_col(C["line"], C["bg"], 0.55)
 
+        ext_col = _blend_col(C["fg"], C["bg"], 0.85)
         hw = self._measure(htxt, hsize, "bold", FNUM)
         hh = max(8.5, hsize * 1.45)
         self._round_rect(x1 + 1, y1 - 0.5, x1 + hw + 5, y1 + hh, 2.5,
                          fill=pill_bg, outline=pill_bd, width=0.6)
-        cv.create_text(x1 + 3, y1 + hh / 2.0, text=htxt, anchor="w", fill=C["hi_txt"],
+        cv.create_text(x1 + 3, y1 + hh / 2.0, text=htxt, anchor="w", fill=ext_col,
                        font=self._font(hsize, "bold", FNUM))
 
         lw = self._measure(ltxt, lsize, "bold", FNUM)
         lh = max(8.5, lsize * 1.45)
-        self._round_rect(x1 + 1, COMPACT_H - lh - 1.5, x1 + lw + 5, COMPACT_H - 1, 2.5,
+        self._round_rect(x1 + 1, ch - lh - 1.5, x1 + lw + 5, ch - 1, 2.5,
                          fill=pill_bg, outline=pill_bd, width=0.6)
-        cv.create_text(x1 + 3, COMPACT_H - lh / 2.0 - 1.2, text=ltxt, anchor="w",
-                       fill=C["lo_txt"], font=self._font(lsize, "bold", FNUM))
+        cv.create_text(x1 + 3, ch - lh / 2.0 - 1.2, text=ltxt, anchor="w",
+                       fill=ext_col, font=self._font(lsize, "bold", FNUM))
 
         # 最新点：红点
         if live:
@@ -1879,7 +2002,7 @@ class BasisWidget:
         cv = self.cv
         C = self.C
         s = self.snap
-        y = COMPACT_H
+        y = self.compact_h
 
         cv.create_line(14, y + 6, W - 14, y + 6, fill=C["line"])
 
@@ -1994,6 +2117,16 @@ class BasisWidget:
                 kind, payload = self.q.get_nowait()
                 if kind == "data":
                     prod, snap = payload
+                    if snap and snap.get("live") and snap.get("data_dt"):
+                        dt_s = snap["data_dt"]
+                        hhmm_s = dt_s.strftime("%H:%M")
+                        if _sess_min(hhmm_s) is not None:
+                            d_str = dt_s.strftime("%Y-%m-%d")
+                            bucket = self._live_mins.get(prod)
+                            if not bucket or bucket.get("date") != d_str:
+                                bucket = {"date": d_str, "pts": {}}
+                                self._live_mins[prod] = bucket
+                            bucket["pts"][hhmm_s] = float(snap["basis"])
                     if prod == self.product:
                         self.snap = snap
                         self.err, self.err_count = None, 0
@@ -2058,7 +2191,7 @@ class BasisWidget:
 
     # ---------------- 交互 ----------------
     def _hit(self, x, y):
-        """返回命中的按钮名：'close' / 'toggle' / 'prod:XX' / 'grip' / None"""
+        """返回命中的按钮名：'close' / 'toggle' / 'prod:XX' / 'grip' / 'edge_r' / 'edge_b' / None"""
         s = self.S
         W = self.W * s
         H = self.H * s
@@ -2072,6 +2205,11 @@ class BasisWidget:
         for x1, y1, x2, y2, pk, _, _, _ in self._prod_btns:
             if x1 <= cx <= x2 and y1 <= cy <= y2:
                 return "prod:" + pk
+        if not self.expanded:
+            if x >= W - 6 * s and y > 22 * s and y < H - 16 * s:
+                return "edge_r"
+            if y >= H - 6 * s and x < W - 16 * s:
+                return "edge_b"
         return None
 
     def _on_press(self, e):
@@ -2086,25 +2224,44 @@ class BasisWidget:
             self.set_product(hit[5:])
             return
         if hit == "grip":
-            self.resize = (e.x_root, e.y_root, self.S)
+            self.resize = ("scale", e.x_root, e.y_root, self.S)
+            return
+        if hit == "edge_r":
+            self.resize = ("w", e.x_root, e.y_root, self.compact_w)
+            return
+        if hit == "edge_b":
+            self.resize = ("h", e.x_root, e.y_root, self.compact_h)
             return
         self.drag = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
 
     def _on_drag(self, e):
         if self.resize is not None:
-            x0, y0, s0 = self.resize
-            bw, bh = self._size()
+            mode, x0, y0, v0 = self.resize
             dx, dy = e.x_root - x0, e.y_root - y0
-            if abs(dx) >= abs(dy):
-                ns = (bw * s0 + dx) / float(bw)
-            else:
-                ns = (bh * s0 + dy) / float(bh)
-            # 不再强制按主屏裁切，确保副屏/屏幕外也能自由缩放
-            ns = min(2.5, max(0.75, ns))
-            if abs(ns - self.S) >= 0.005:
-                self.S = round(ns, 3)
-                self._apply_geometry(anchor=False)
-                self.render()
+            if mode == "scale":
+                bw, bh = self._size()
+                if abs(dx) >= abs(dy):
+                    ns = (bw * v0 + dx) / float(bw)
+                else:
+                    ns = (bh * v0 + dy) / float(bh)
+                # 不再强制按主屏裁切，确保副屏/屏幕外也能自由缩放
+                ns = min(2.5, max(0.75, ns))
+                if abs(ns - self.S) >= 0.005:
+                    self.S = round(ns, 3)
+                    self._apply_geometry(anchor=False)
+                    self.render()
+            elif mode == "w":
+                nw = min(320, max(92, int(round(v0 + dx / float(self.S)))))
+                if nw != self.compact_w:
+                    self.compact_w = nw
+                    self._apply_geometry(anchor=False)
+                    self.render()
+            elif mode == "h":
+                nh = min(240, max(72, int(round(v0 + dy / float(self.S)))))
+                if nh != self.compact_h:
+                    self.compact_h = nh
+                    self._apply_geometry(anchor=False)
+                    self.render()
             return
         if self.drag is None:
             return
@@ -2117,6 +2274,8 @@ class BasisWidget:
         if self.resize is not None:
             self.resize = None
             self.cfg["scale"] = self.S
+            self.cfg["compact_w"] = self.compact_w
+            self.cfg["compact_h"] = self.compact_h
             save_cfg(self.cfg)
         if self.drag is not None:
             self.cfg["x"], self.cfg["y"] = self.pos[0], self.pos[1]
@@ -2227,9 +2386,14 @@ class BasisWidget:
         dsub = tk.Menu(m, tearoff=0)
         dvar = tk.IntVar(value=self.dec)
         for dv in DEC_CHOICES:
-            dsub.add_radiobutton(label="%d 位小数" % dv, variable=dvar, value=dv,
+            dlbl = "整数（0 位）" if dv == 0 else ("%d 位小数" % dv)
+            dsub.add_radiobutton(label=dlbl, variable=dvar, value=dv,
                                  command=lambda v=dv: self.set_decimals(v))
-        m.add_cascade(label="小数点位数（当前 %d 位）" % self.dec, menu=dsub)
+        dec_cur = "整数" if self.dec == 0 else ("%d 位" % self.dec)
+        m.add_cascade(label="小数点位数（当前 %s）" % dec_cur, menu=dsub)
+        sp_var = tk.BooleanVar(value=self.show_plus)
+        m.add_checkbutton(label="大数字正数显示 + 号", variable=sp_var,
+                          command=self.toggle_show_plus)
         asub = tk.Menu(m, tearoff=0)
         avar = tk.DoubleVar(value=self.alpha)
         for av in ALPHA_CHOICES:
@@ -2251,6 +2415,8 @@ class BasisWidget:
         m.add_checkbutton(label="开机自启动", variable=autov,
                           command=lambda: self.set_autostart(autov.get()))
         m.add_command(label="回到屏幕右上角", command=self.reset_pos)
+        m.add_command(label="恢复默认大小（当前 %d×%d · %d%%）" % (
+            self.compact_w, self.compact_h, int(round(self.S * 100))), command=self.reset_size)
         m.add_separator()
         m.add_command(label="退出", command=self.close)
         # 保留所有菜单变量引用，防止弹窗期间被 GC 导致单选/勾选标记消失
@@ -2395,9 +2561,30 @@ class BasisWidget:
         self.render()
 
     def set_decimals(self, v):
-        self.dec = 2 if int(v) >= 2 else 1
+        try:
+            _d = int(v)
+        except (TypeError, ValueError):
+            _d = 0
+        self.dec = _d if _d in DEC_CHOICES else 0
         self.cfg["decimals"] = self.dec
         save_cfg(self.cfg)
+        self.render()
+
+    def toggle_show_plus(self):
+        self.show_plus = not self.show_plus
+        self.cfg["show_plus"] = self.show_plus
+        save_cfg(self.cfg)
+        self.render()
+
+    def reset_size(self):
+        self.S = DEFAULT_SCALE
+        self.compact_w = COMPACT_W
+        self.compact_h = COMPACT_H
+        self.cfg["scale"] = self.S
+        self.cfg["compact_w"] = self.compact_w
+        self.cfg["compact_h"] = self.compact_h
+        save_cfg(self.cfg)
+        self._apply_geometry(anchor=True)
         self.render()
 
     def _apply_alpha(self):

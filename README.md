@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/logo.png" width="112" alt="logo"></p>
 
-![Version](https://img.shields.io/badge/version-v1.5.1-orange)
+![Version](https://img.shields.io/badge/version-v1.5.2-orange)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue)
 ![Platform](https://img.shields.io/badge/平台-Windows%2010%2F11-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -49,7 +49,7 @@
 
 ## 下载即用（推荐，不需要装 Python）
 
-到 [Releases](https://github.com/wwwwww1239/hs300-basis-widget/releases) 页面下载 **`eyupai-hs300-basis-v1.5.1.exe`**（约 14 MB，单文件），双击就能用，不用装 Python、不用 pip。
+到 [Releases](https://github.com/wwwwww1239/hs300-basis-widget/releases) 页面下载 **`eyupai-hs300-basis-v1.5.2.exe`**（约 14 MB，单文件），双击就能用，不用装 Python、不用 pip。
 
 > 第一次运行 Windows 可能弹「Windows 已保护你的电脑」→ 点「更多信息」→「仍要运行」。这是没买代码签名证书的正常提示。
 >
@@ -184,6 +184,13 @@ pyinstaller -F -w -n eyupai-hs300-basis --icon 鳄鱼派.ico --add-data "鳄鱼�
 生成的 `dist\eyupai-hs300-basis.exe` 可以直接发给别人双击运行（图标就是仓库里的 `鳄鱼派.ico`，源图是那只鳄鱼摆件）。发布到 Releases 时把文件名带上版本号即可，例如 `eyupai-hs300-basis-v1.3.1.exe`。
 
 ## 更新日志
+
+### v1.5.2 (2026-12-15)
+
+- **修复走势线末尾因期货 K 线滞后导致的假尖峰与“事后变脸”**：新浪期货 1 分钟 K 线接口在移仓期不同合约聚合进度不一致（近月更新快、季月可能滞后数分钟），旧版直接沿用旧期货价会算出假基差；现改为只要主力合约（≥15% 持仓）已出线，即按已出线合约的平均涨跌同步平移未出线合约，若所有主力合约均未出线则截断并以虚线过渡
+- **未同步/缺失段虚线过渡与实时采样自动补齐**：历史 K 线与实时红点之间尚未同步或补完的空档段改以**淡琥珀色虚线**直观区分；盘中每秒级实时行情会自动按分钟记录真实基差，实时采样补齐或后端 1m K 线同步追上后自动恢复正常蓝色实线
+- **精简紧凑态视觉焦点**：紧凑小窗由 `156×89` 收缩为 **`104×89` 近正方形小方块**（高度不变、省出更多桌面空间，顶栏同步精简为 `300基差 / 50基差 / 1000基差`）；移除底部的基差百分比与补位信息，将左上/左下角最高、最低极值文字改为柔和前景色（深色主题下为白色）；基差默认改为**整数显示**且**大数字正数默认省略 `+` 号**更清爽（右键菜单仍可随时切回小数位数或开启正数 `+` 号，小字保留正负号）；大数字新增柔和贴地投影，与背景走势线层次更分明
+- **悬停读数移至右下角 + 支持侧面横纵独立缩放**：鼠标悬停走势线时，分时基差读数直接覆盖右下角时间位（不再占用顶栏或与品种切换按钮重叠）；新增紧凑态**右边沿横向拉宽/窄、下边沿纵向拉高/矮**独立缩放（并自动记忆宽高），右下角仍保留整体等比缩放，右键菜单新增 **恢复默认大小**（实时显示当前宽高与缩放比例，一键复位）
 
 ### v1.5.1 (2026-12-14)
 
